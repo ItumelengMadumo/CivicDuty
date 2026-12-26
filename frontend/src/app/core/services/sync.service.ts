@@ -1,10 +1,11 @@
 import { Injectable, inject } from '@angular/core';
-import { firstValueFrom } from 'rxjs';
 
 import { StorageService } from './storage.service';
 import { NetworkService } from './network.service';
 import { ReportService } from './report.service';
 import { ToastService } from './toast.service';
+import { ValidationService } from './validation.service';
+import { isRetryable } from '../api-error';
 
 @Injectable({
     providedIn: 'root'
@@ -14,6 +15,7 @@ export class SyncService {
     private network = inject(NetworkService);
     private reportService = inject(ReportService);
     private toast = inject(ToastService);
+    private validations = inject(ValidationService);
 
     private isSyncing = false;
     private syncInterval: number | null = null;
@@ -67,19 +69,11 @@ export class SyncService {
         const pendingReports = await this.storage.getPendingReports();
 
         for (const report of pendingReports) {
-            // Skip drafts - they need explicit submission
-            if (report.status === 'draft') continue;
-
             try {
                 await this.reportService.submitReport(report.clientId);
                 console.log(`Synced report: ${report.clientId}`);
             } catch (error: any) {
                 console.error(`Failed to sync report ${report.clientId}:`, error);
-
-                // Revert to draft status after too many failures
-                if (report.syncError && report.syncError.includes('attempts')) {
-                    await this.storage.updateReportStatus(report.clientId, 'draft', 'Sync failed after multiple attempts');
-                }
             }
         }
     }
@@ -101,7 +95,11 @@ export class SyncService {
                 await this.processQueueItem(item);
                 await this.storage.removeSyncQueueItem(item.id);
             } catch (error: any) {
-                await this.storage.updateSyncQueueItem(item.id, error.message);
+                if (isRetryable(error)) {
+                    await this.storage.updateSyncQueueItem(item.id, error.message);
+                } else {
+                    await this.storage.removeSyncQueueItem(item.id);
+                }
             }
         }
     }
@@ -113,8 +111,7 @@ export class SyncService {
         switch (item.type) {
             case 'validation':
                 if (item.action === 'create') {
-                    // Re-submit validation
-                    // await this.validationService.createValidation(item.data);
+                    await this.validations.send(item.data);
                 }
                 break;
 

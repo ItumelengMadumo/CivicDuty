@@ -1,6 +1,7 @@
 """
 Validations API endpoints.
 """
+from typing import List
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 import uuid
@@ -75,3 +76,14 @@ async def get_validation_summary(
     user_id = uuid.UUID(token_data.subject)
     
     return await service.get_validation_summary(report_id, user_id)
+
+
+@router.get("/reports/{report_id}", response_model=List[ValidationResponse])
+async def list_report_validations(
+    report_id: uuid.UUID,
+    token_data: TokenData = Depends(require_auth),
+    db: AsyncSession = Depends(get_db)
+):
+    """List validations for a report, newest first. Never reveals who submitted them."""
+    validations = await ValidationService(db).get_report_validations(report_id)
+    return [ValidationResponse.model_validate(v) for v in validations]

@@ -5,6 +5,7 @@ import { FormBuilder, FormGroup, ReactiveFormsModule, Validators } from '@angula
 
 import { AuthService } from '../../../core/services/auth.service';
 import { ToastService } from '../../../core/services/toast.service';
+import { errorMessage } from '../../../core/api-error';
 import { LoadingSpinnerComponent } from '../../../shared/components';
 
 @Component({
@@ -308,7 +309,7 @@ export class RegisterComponent {
 
             this.toastService.success('Account created! Welcome to CivicDuty.');
         } catch (error: any) {
-            this.toastService.error(error.message || 'Registration failed');
+            this.toastService.error(errorMessage(error, 'Registration failed'));
         } finally {
             this.isLoading.set(false);
         }
@@ -319,6 +320,7 @@ export class RegisterComponent {
 
         try {
             await this.authService.authenticateAnonymous();
+            if (!this.authService.isAuthenticated()) throw new Error('No session');
             this.router.navigate(['/']);
         } catch (error: any) {
             this.toastService.error('Failed to continue as guest');

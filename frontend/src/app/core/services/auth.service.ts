@@ -1,12 +1,31 @@
 import { Injectable, signal, computed } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { Router } from '@angular/router';
-import { Observable, tap, catchError, of, firstValueFrom } from 'rxjs';
+import { firstValueFrom } from 'rxjs';
 import { v4 as uuidv4 } from 'uuid';
 
 import { environment } from '@env/environment';
 import { TokenResponse, AuthState, User } from '../models';
-import { StorageService } from './storage.service';
+
+/** Convert an API user to the app's model. */
+export function toUser(data: any): User {
+    return {
+        id: data.id,
+        role: data.role,
+        status: data.status,
+        trustScore: data.trust_score,
+        reportsSubmitted: data.reports_submitted,
+        reportsConfirmed: data.reports_confirmed,
+        validationsGiven: data.validations_given,
+        createdAt: new Date(data.created_at),
+        isAnonymous: data.is_anonymous,
+        displayName: data.display_name ?? undefined,
+        email: data.email ?? undefined,
+        phone: data.phone ?? undefined,
+        emailVerified: data.email_verified,
+        phoneVerified: data.phone_verified
+    };
+}
 
 @Injectable({
     providedIn: 'root'
@@ -15,6 +34,8 @@ export class AuthService {
     private readonly TOKEN_KEY = 'civicduty_token';
     private readonly USER_KEY = 'civicduty_user';
     private readonly DEVICE_ID_KEY = 'civicduty_device_id';
+
+    private readonly PROFILE_KEY = 'civicduty_profile';
 
     private authState = signal<AuthState>({
         isAuthenticated: false,
@@ -30,10 +51,14 @@ export class AuthService {
     readonly userId = computed(() => this.authState().userId);
     readonly token = computed(() => this.authState().token);
 
+    private _user = signal<User | null>(null);
+    readonly user = this._user.asReadonly();
+    readonly isAdmin = computed(() => this._user()?.role === 'admin');
+    readonly isModerator = computed(() => this.isAdmin() || this._user()?.role === 'moderator');
+
     constructor(
         private http: HttpClient,
-        private router: Router,
-        private storage: StorageService
+        private router: Router
     ) { }
 
     /**
@@ -58,6 +83,7 @@ export class AuthService {
                         token: storedToken,
                         expiresAt
                     });
+                    await this.loadUser();
                     return;
                 }
             } catch {
@@ -86,10 +112,10 @@ export class AuthService {
                 })
             );
 
-            this.handleAuthResponse(response, true);
+            await this.handleAuthResponse(response);
         } catch (error) {
             console.error('Anonymous auth failed:', error);
-            // Set minimal state for offline usage
+            // Leave signed out; the login page offers a retry
             this.authState.set({
                 isAuthenticated: false,
                 isAnonymous: true,
@@ -101,64 +127,53 @@ export class AuthService {
     }
 
     /**
-     * Register a new identified account.
+     * Register a new identified account. Anonymous reports made earlier on this
+     * device are deliberately not linked to it.
      */
-    register(email: string, password: string, linkDevice: boolean = true): Observable<TokenResponse> {
-        const deviceFingerprint = linkDevice ? this.getDeviceFingerprint() : undefined;
-
-        return this.http.post<TokenResponse>(`${environment.apiUrl}/auth/register`, {
-            email,
-            password,
-            device_fingerprint: deviceFingerprint
-        }).pipe(
-            tap(response => this.handleAuthResponse(response, false))
+    async register(email: string, password: string, displayName: string): Promise<void> {
+        const response = await firstValueFrom(
+            this.http.post<TokenResponse>(`${environment.apiUrl}/auth/register`, {
+                email,
+                password,
+                display_name: displayName
+            })
         );
+        await this.handleAuthResponse(response);
     }
 
     /**
      * Login with credentials.
      */
-    login(email: string, password: string): Observable<TokenResponse> {
-        return this.http.post<TokenResponse>(`${environment.apiUrl}/auth/login`, {
-            email,
-            password
-        }).pipe(
-            tap(response => this.handleAuthResponse(response, false))
+    async login(email: string, password: string): Promise<void> {
+        const response = await firstValueFrom(
+            this.http.post<TokenResponse>(`${environment.apiUrl}/auth/login`, { email, password })
         );
+        await this.handleAuthResponse(response);
     }
 
     /**
-     * Verify email with code.
+     * Load the signed-in user's profile, falling back to the last known one offline.
      */
-    verifyEmail(code: string): Observable<any> {
-        return this.http.post(`${environment.apiUrl}/auth/verify`, { code });
-    }
-
-    /**
-     * Refresh authentication token.
-     */
-    refreshToken(): Observable<TokenResponse> {
-        return this.http.post<TokenResponse>(`${environment.apiUrl}/auth/refresh`, {}).pipe(
-            tap(response => this.handleAuthResponse(response, response.is_anonymous)),
-            catchError(error => {
-                this.logout();
-                throw error;
-            })
-        );
-    }
-
-    /**
-     * Get current user profile.
-     */
-    getCurrentUser(): Observable<User> {
-        return this.http.get<User>(`${environment.apiUrl}/auth/me`);
+    async loadUser(): Promise<void> {
+        try {
+            const data = await firstValueFrom(this.http.get<any>(`${environment.apiUrl}/auth/me`));
+            const user = toUser(data);
+            this._user.set(user);
+            localStorage.setItem(this.PROFILE_KEY, JSON.stringify(user));
+        } catch {
+            const stored = localStorage.getItem(this.PROFILE_KEY);
+            if (stored && this.isAuthenticated()) {
+                this._user.set(JSON.parse(stored));
+            }
+        }
     }
 
     /**
      * Logout and clear session.
      */
-    logout(): void {
+    async logout(): Promise<void> {
         this.clearStorage();
+        this._user.set(null);
         this.authState.set({
             isAuthenticated: false,
             isAnonymous: true,
@@ -166,10 +181,10 @@ export class AuthService {
             token: null,
             expiresAt: null
         });
-        this.router.navigate(['/map']);
 
-        // Re-authenticate anonymously
-        this.authenticateAnonymous();
+        // Re-authenticate anonymously before showing a page that needs a session
+        await this.authenticateAnonymous();
+        await this.router.navigate(['/map']);
     }
 
     /**
@@ -188,7 +203,8 @@ export class AuthService {
         return expiresAt <= new Date();
     }
 
-    private handleAuthResponse(response: TokenResponse, isAnonymous: boolean): void {
+    private async handleAuthResponse(response: TokenResponse): Promise<void> {
+        const isAnonymous = response.is_anonymous;
         const expiresAt = new Date(Date.now() + response.expires_in * 1000);
 
         this.authState.set({
@@ -206,11 +222,14 @@ export class AuthService {
             isAnonymous,
             expiresAt: expiresAt.toISOString()
         }));
+
+        await this.loadUser();
     }
 
     private clearStorage(): void {
         localStorage.removeItem(this.TOKEN_KEY);
         localStorage.removeItem(this.USER_KEY);
+        localStorage.removeItem(this.PROFILE_KEY);
     }
 
     private getOrCreateDeviceId(): string {
@@ -239,11 +258,6 @@ export class AuthService {
         const hashBuffer = await crypto.subtle.digest('SHA-256', dataBuffer);
         const hashArray = Array.from(new Uint8Array(hashBuffer));
         return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
-    }
-
-    private getDeviceFingerprint(): string | undefined {
-        const deviceId = localStorage.getItem(this.DEVICE_ID_KEY);
-        return deviceId || undefined;
     }
 
     private getPlatform(): string {

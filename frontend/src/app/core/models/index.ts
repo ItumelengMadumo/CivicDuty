@@ -10,8 +10,10 @@ export interface User {
     trustScore: number;
     reportsSubmitted: number;
     reportsConfirmed: number;
+    validationsGiven: number;
     createdAt: Date;
     isAnonymous: boolean;
+    displayName?: string;
     email?: string;
     phone?: string;
     emailVerified?: boolean;
@@ -44,6 +46,7 @@ export interface Report {
     clientId?: string;
     category: ReportCategory;
     subcategory?: string;
+    title?: string;
     description?: string;
     latitude: number;
     longitude: number;
@@ -150,6 +153,13 @@ export interface Validation {
     createdAt: Date;
 }
 
+export interface ValidationCreate {
+    reportId: string;
+    validationType: ValidationType;
+    latitude?: number;
+    longitude?: number;
+}
+
 export interface ValidationSummary {
     reportId: string;
     confirmationCount: number;
@@ -183,20 +193,36 @@ export interface PaginatedResponse<T> {
     totalPages: number;
 }
 
+// Export models
+export type ExportFormat = 'pdf' | 'csv' | 'json';
+
+export interface Export {
+    id: string;
+    name: string;
+    format: ExportFormat;
+    status: 'pending' | 'processing' | 'completed' | 'failed';
+    reportCount: number;
+    fileSize?: number;
+    createdAt: Date;
+}
+
 // Local draft for offline support
 export interface LocalReport {
     clientId: string;
     category: ReportCategory;
     subcategory?: string;
+    title?: string;
     description?: string;
     latitude: number;
     longitude: number;
     locationAccuracy?: number;
+    address?: string;
     capturedAt: Date;
     createdAt: Date;
     status: 'draft' | 'pending_upload' | 'synced';
     media: LocalMedia[];
     syncError?: string;
+    serverId?: string;
 }
 
 export interface LocalMedia {
@@ -232,28 +258,28 @@ export interface ReportFilters {
 }
 
 // Category metadata for UI
-export const CATEGORY_META: Record<ReportCategory, { name: string; icon: string; color: string }> = {
-    infrastructure: { name: 'Infrastructure', icon: '🏗️', color: '#6366f1' },
-    environment: { name: 'Environment', icon: '🌿', color: '#22c55e' },
-    safety: { name: 'Safety', icon: '⚠️', color: '#ef4444' },
-    vehicles: { name: 'Vehicles', icon: '🚗', color: '#f59e0b' },
-    public_space: { name: 'Public Space', icon: '🏞️', color: '#06b6d4' },
-    lighting: { name: 'Lighting', icon: '💡', color: '#fbbf24' },
-    sanitation: { name: 'Sanitation', icon: '🗑️', color: '#84cc16' },
-    water: { name: 'Water', icon: '💧', color: '#0ea5e9' },
-    other: { name: 'Other', icon: '📋', color: '#64748b' }
+export const CATEGORY_META: Record<ReportCategory, { label: string; icon: string; color: string; description: string }> = {
+    infrastructure: { label: 'Infrastructure', icon: '🏗️', color: '#6366f1', description: 'Roads, buildings, gates' },
+    environment: { label: 'Environment', icon: '🌿', color: '#22c55e', description: 'Pollution, illegal dumping' },
+    safety: { label: 'Safety', icon: '⚠️', color: '#ef4444', description: 'Hazards, unsafe conditions' },
+    vehicles: { label: 'Vehicles', icon: '🚗', color: '#f59e0b', description: 'Abandoned or unsafe vehicles' },
+    public_space: { label: 'Public Space', icon: '🏞️', color: '#06b6d4', description: 'Parks, walkways, shared areas' },
+    lighting: { label: 'Lighting', icon: '💡', color: '#fbbf24', description: 'Street and area lights' },
+    sanitation: { label: 'Sanitation', icon: '🗑️', color: '#84cc16', description: 'Refuse, sewage' },
+    water: { label: 'Water', icon: '💧', color: '#0ea5e9', description: 'Leaks, flooding, supply' },
+    other: { label: 'Other', icon: '📋', color: '#64748b', description: 'Anything else' }
 };
 
-export const STATUS_META: Record<ReportStatus, { name: string; color: string }> = {
-    draft: { name: 'Draft', color: '#94a3b8' },
-    pending_upload: { name: 'Uploading', color: '#f59e0b' },
-    submitted: { name: 'Submitted', color: '#3b82f6' },
-    community_confirmed: { name: 'Confirmed', color: '#22c55e' },
-    under_review: { name: 'Under Review', color: '#8b5cf6' },
-    escalated: { name: 'Escalated', color: '#f59e0b' },
-    acknowledged: { name: 'Acknowledged', color: '#06b6d4' },
-    in_progress: { name: 'In Progress', color: '#0ea5e9' },
-    resolved: { name: 'Resolved', color: '#10b981' },
-    rejected: { name: 'Rejected', color: '#ef4444' },
-    duplicate: { name: 'Duplicate', color: '#64748b' }
+export const STATUS_META: Record<ReportStatus, { label: string; icon: string; color: string }> = {
+    draft: { label: 'Draft', icon: '✏️', color: '#94a3b8' },
+    pending_upload: { label: 'Uploading', icon: '⏳', color: '#f59e0b' },
+    submitted: { label: 'Submitted', icon: '📨', color: '#3b82f6' },
+    community_confirmed: { label: 'Confirmed', icon: '✓', color: '#22c55e' },
+    under_review: { label: 'Under Review', icon: '🔎', color: '#8b5cf6' },
+    escalated: { label: 'Escalated', icon: '⬆️', color: '#f59e0b' },
+    acknowledged: { label: 'Acknowledged', icon: '👁️', color: '#06b6d4' },
+    in_progress: { label: 'In Progress', icon: '🔧', color: '#0ea5e9' },
+    resolved: { label: 'Resolved', icon: '✅', color: '#10b981' },
+    rejected: { label: 'Rejected', icon: '✕', color: '#ef4444' },
+    duplicate: { label: 'Duplicate', icon: '⧉', color: '#64748b' }
 };

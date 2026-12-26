@@ -6,9 +6,10 @@ from typing import Optional, List
 import uuid
 import io
 import csv
+from xml.sax.saxutils import escape
 
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, and_
+from sqlalchemy import select
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
@@ -19,6 +20,7 @@ from app.models.report import Report, ReportStatus, ReportCategory
 from app.models.user import User
 from app.services.media_service import media_service
 from app.core.config import settings
+from app.core.time import utcnow
 
 
 class ExportService:
@@ -69,7 +71,7 @@ class ExportService:
         
         # Update status to processing
         export.status = ExportStatus.PROCESSING
-        export.started_at = datetime.utcnow()
+        export.started_at = utcnow()
         await self.db.commit()
         
         try:
@@ -88,13 +90,13 @@ class ExportService:
             
             # Upload to S3
             key = f"exports/{export_id}.{export.format.value}"
-            await media_service.upload_media(export_id, content, content_type)
+            await media_service.put_file(key, content, content_type)
             
             export.file_key = key
             export.file_size = len(content)
             export.status = ExportStatus.COMPLETED
-            export.completed_at = datetime.utcnow()
-            export.expires_at = datetime.utcnow() + timedelta(days=7)
+            export.completed_at = utcnow()
+            export.expires_at = utcnow() + timedelta(days=7)
             
         except Exception as e:
             export.status = ExportStatus.FAILED
@@ -111,7 +113,7 @@ class ExportService:
         if not export or not export.file_key:
             return None
         
-        if export.expires_at and export.expires_at < datetime.utcnow():
+        if export.expires_at and export.expires_at < utcnow():
             return None
         
         return media_service.generate_download_url(export.file_key)
@@ -137,17 +139,8 @@ class ExportService:
         query = select(Report)
         conditions = []
         
-        # Only include high-quality reports
-        conditions.append(Report.status.in_([
-            ReportStatus.COMMUNITY_CONFIRMED,
-            ReportStatus.ESCALATED,
-            ReportStatus.ACKNOWLEDGED
-        ]))
-        
-        if export.min_score:
+        if export.min_score is not None:
             conditions.append(Report.total_score >= export.min_score)
-        else:
-            conditions.append(Report.total_score >= settings.SCORE_ESCALATION_THRESHOLD)
         
         if export.categories:
             conditions.append(Report.category.in_([
@@ -171,7 +164,7 @@ class ExportService:
             conditions.append(Report.longitude <= export.bounds.get('east', 180))
             conditions.append(Report.longitude >= export.bounds.get('west', -180))
         
-        query = query.where(and_(*conditions))
+        query = query.where(*conditions)
         query = query.order_by(Report.total_score.desc())
         query = query.limit(1000)  # Safety limit
         
@@ -195,9 +188,9 @@ class ExportService:
         elements = []
         
         # Title
-        elements.append(Paragraph(title, title_style))
+        elements.append(Paragraph(escape(title), title_style))
         elements.append(Paragraph(
-            f"Generated: {datetime.utcnow().strftime('%Y-%m-%d %H:%M UTC')}",
+            f"Generated: {utcnow().strftime('%Y-%m-%d %H:%M UTC')}",
             styles['Normal']
         ))
         elements.append(Paragraph(f"Total Reports: {len(reports)}", styles['Normal']))
@@ -236,6 +229,12 @@ class ExportService:
                 styles['Heading2']
             ))
             
+            if report.title:
+                elements.append(Paragraph(f"<b>Title:</b> {escape(report.title)}", styles['Normal']))
+            elements.append(Paragraph(
+                f"<b>Status:</b> {report.status.value.replace('_', ' ').title()}",
+                styles['Normal']
+            ))
             elements.append(Paragraph(
                 f"<b>Location:</b> {report.latitude:.6f}, {report.longitude:.6f}",
                 styles['Normal']
@@ -255,7 +254,7 @@ class ExportService:
             
             if report.description:
                 elements.append(Paragraph(
-                    f"<b>Description:</b> {report.description}",
+                    f"<b>Description:</b> {escape(report.description)}",
                     styles['Normal']
                 ))
             
@@ -263,6 +262,12 @@ class ExportService:
         
         doc.build(elements)
         return buffer.getvalue(), 'application/pdf'
+    
+    @staticmethod
+    def _csv_text(value: Optional[str]) -> str:
+        """Stop spreadsheets from running user text as a formula."""
+        value = value or ''
+        return "'" + value if value.startswith(('=', '+', '-', '@', '\t', '\r')) else value
     
     async def _generate_csv(self, reports: List[Report]) -> tuple[bytes, str]:
         """Generate a CSV export."""
@@ -272,7 +277,7 @@ class ExportService:
         # Header
         writer.writerow([
             'ID', 'Category', 'Status', 'Latitude', 'Longitude',
-            'Description', 'Score', 'Confirmations', 'Flags',
+            'Title', 'Description', 'Score', 'Confirmations', 'Flags',
             'Created At', 'Media Count'
         ])
         
@@ -284,12 +289,13 @@ class ExportService:
                 report.status.value,
                 report.latitude,
                 report.longitude,
-                report.description or '',
+                self._csv_text(report.title),
+                self._csv_text(report.description),
                 report.total_score,
                 report.confirmation_count,
                 report.flag_count,
                 report.created_at.isoformat(),
-                len(report.media) if report.media else 0
+                sum(m.upload_status == 'completed' for m in report.media)
             ])
         
         return output.getvalue().encode('utf-8'), 'text/csv'
@@ -299,7 +305,7 @@ class ExportService:
         import json
         
         data = {
-            'generated_at': datetime.utcnow().isoformat(),
+            'generated_at': utcnow().isoformat(),
             'total_count': len(reports),
             'reports': [
                 {
@@ -312,6 +318,7 @@ class ExportService:
                         'accuracy': report.location_accuracy,
                         'address': report.address
                     },
+                    'title': report.title,
                     'description': report.description,
                     'score': {
                         'total': report.total_score,

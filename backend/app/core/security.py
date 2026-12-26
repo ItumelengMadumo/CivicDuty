@@ -1,18 +1,23 @@
 """
 Security utilities for authentication and authorization.
 """
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Optional, Union
 from jose import JWTError, jwt
-from passlib.context import CryptContext
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from sqlalchemy.ext.asyncio import AsyncSession
 import hashlib
 import secrets
+import uuid
+
+import bcrypt
 
 from app.core.config import settings
+from app.core.time import utcnow
+from app.db.session import get_db
+from app.models.user import User, UserStatus
 
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 security = HTTPBearer(auto_error=False)
 
 
@@ -23,29 +28,28 @@ def create_access_token(
 ) -> str:
     """Create a JWT access token."""
     if expires_delta:
-        expire = datetime.utcnow() + expires_delta
+        expire = utcnow() + expires_delta
     else:
-        expire = datetime.utcnow() + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
+        expire = utcnow() + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
     
     to_encode = {
         "sub": str(subject),
         "type": token_type,
         "exp": expire,
-        "iat": datetime.utcnow()
+        "iat": utcnow()
     }
     return jwt.encode(to_encode, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
 
 
-def create_anonymous_token(device_fingerprint: str) -> str:
-    """Create a device-bound anonymous token."""
-    device_hash = hash_device_fingerprint(device_fingerprint)
-    expire = datetime.utcnow() + timedelta(days=settings.ANONYMOUS_TOKEN_EXPIRE_DAYS)
+def create_anonymous_token(user_id: Union[str, uuid.UUID]) -> str:
+    """Create a long-lived token for an anonymous user."""
+    expire = utcnow() + timedelta(days=settings.ANONYMOUS_TOKEN_EXPIRE_DAYS)
     
     to_encode = {
-        "sub": device_hash,
+        "sub": str(user_id),
         "type": "anonymous",
         "exp": expire,
-        "iat": datetime.utcnow()
+        "iat": utcnow()
     }
     return jwt.encode(to_encode, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
 
@@ -66,12 +70,15 @@ def hash_device_fingerprint(fingerprint: str) -> str:
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
     """Verify a password against its hash."""
-    return pwd_context.verify(plain_password, hashed_password)
+    try:
+        return bcrypt.checkpw(plain_password.encode("utf-8"), hashed_password.encode("utf-8"))
+    except ValueError:
+        return False
 
 
 def get_password_hash(password: str) -> str:
     """Hash a password."""
-    return pwd_context.hash(password)
+    return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
 
 
 def generate_verification_code() -> str:
@@ -110,14 +117,32 @@ async def get_current_token(
 
 
 async def require_auth(
-    token_data: Optional[TokenData] = Depends(get_current_token)
+    token_data: Optional[TokenData] = Depends(get_current_token),
+    db: AsyncSession = Depends(get_db)
 ) -> TokenData:
-    """Require authentication (anonymous or identified)."""
+    """Require a token (anonymous or identified) belonging to an active account."""
     if not token_data:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authentication required",
             headers={"WWW-Authenticate": "Bearer"},
+        )
+    
+    # Checked on every request so that a ban takes effect before the token expires
+    try:
+        user = await db.get(User, uuid.UUID(token_data.subject))
+    except ValueError:
+        user = None
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Account not found",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    if user.status != UserStatus.ACTIVE:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Account is {user.status.value}"
         )
     return token_data
 

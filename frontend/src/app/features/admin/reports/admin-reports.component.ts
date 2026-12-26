@@ -1,11 +1,12 @@
 import { Component, OnInit, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { RouterModule } from '@angular/router';
-import { HttpClient } from '@angular/common/http';
+import { firstValueFrom } from 'rxjs';
 import { FormsModule } from '@angular/forms';
 
-import { environment } from '../../../../environments/environment';
-import { Report, STATUS_META, CATEGORY_META } from '../../../core/models';
+import { ReportService } from '../../../core/services/report.service';
+import { errorMessage } from '../../../core/api-error';
+import { Report, ReportStatus, STATUS_META, CATEGORY_META } from '../../../core/models';
 import { LoadingSpinnerComponent, StatusBadgeComponent, CategoryBadgeComponent } from '../../../shared/components';
 import { ToastService } from '../../../core/services/toast.service';
 
@@ -22,13 +23,13 @@ import { ToastService } from '../../../core/services/toast.service';
 
       <!-- Filters -->
       <div class="filters">
-        <select [(ngModel)]="statusFilter" (change)="loadReports()">
+        <select [(ngModel)]="statusFilter" (change)="applyFilters()">
           <option value="">All Statuses</option>
           @for (status of statusOptions; track status.value) {
             <option [value]="status.value">{{ status.label }}</option>
           }
         </select>
-        <select [(ngModel)]="categoryFilter" (change)="loadReports()">
+        <select [(ngModel)]="categoryFilter" (change)="applyFilters()">
           <option value="">All Categories</option>
           @for (cat of categoryOptions; track cat.value) {
             <option [value]="cat.value">{{ cat.label }}</option>
@@ -50,8 +51,8 @@ import { ToastService } from '../../../core/services/toast.service';
                 <app-category-badge [category]="report.category" [showLabel]="false" />
                 <app-status-badge [status]="report.status" />
               </div>
-              <h3>{{ report.title }}</h3>
-              <p class="report-desc">{{ report.description | slice:0:100 }}...</p>
+              <h3>{{ report.title || 'Untitled report' }}</h3>
+              <p class="report-desc">{{ report.description | slice:0:100 }}</p>
               <div class="report-meta">
                 <span>📅 {{ report.createdAt | date:'shortDate' }}</span>
                 <span>📍 {{ report.address || 'N/A' }}</span>
@@ -59,12 +60,11 @@ import { ToastService } from '../../../core/services/toast.service';
               <div class="report-stats">
                 <span>✓ {{ report.confirmationCount || 0 }}</span>
                 <span>⚠ {{ report.flagCount || 0 }}</span>
-                <span>Score: {{ (report.verificationScore || 0).toFixed(1) }}</span>
+                <span>Score: {{ report.totalScore.toFixed(0) }}</span>
               </div>
               <div class="report-actions">
                 <a [routerLink]="['/report', report.id]" class="btn btn-sm btn-outline">View</a>
                 <select (change)="updateStatus(report.id, $event)">
-                  <option value="" disabled selected>Change Status</option>
                   @for (status of statusOptions; track status.value) {
                     <option [value]="status.value" [selected]="report.status === status.value">
                       {{ status.label }}
@@ -215,7 +215,7 @@ import { ToastService } from '../../../core/services/toast.service';
   `]
 })
 export class AdminReportsComponent implements OnInit {
-    private http = inject(HttpClient);
+    private reportService = inject(ReportService);
     private toastService = inject(ToastService);
 
     reports = signal<Report[]>([]);
@@ -225,10 +225,17 @@ export class AdminReportsComponent implements OnInit {
     statusFilter = '';
     categoryFilter = '';
 
-    statusOptions = Object.entries(STATUS_META).map(([value, meta]) => ({ value, label: meta.label }));
+    statusOptions = Object.entries(STATUS_META)
+        .filter(([value]) => !['draft', 'pending_upload'].includes(value))
+        .map(([value, meta]) => ({ value, label: meta.label }));
     categoryOptions = Object.entries(CATEGORY_META).map(([value, meta]) => ({ value, label: meta.label }));
 
     ngOnInit(): void {
+        this.loadReports();
+    }
+
+    applyFilters(): void {
+        this.currentPage.set(1);
         this.loadReports();
     }
 
@@ -236,19 +243,11 @@ export class AdminReportsComponent implements OnInit {
         this.isLoading.set(true);
 
         try {
-            const params: any = { page: this.currentPage(), limit: 20 };
-            if (this.statusFilter) params.status = this.statusFilter;
-            if (this.categoryFilter) params.category = this.categoryFilter;
-
-            const response = await this.http.get<{ items: Report[]; total: number; pages: number }>(
-                `${environment.apiUrl}/admin/reports`,
-                { params }
-            ).toPromise();
-
-            if (response) {
-                this.reports.set(response.items);
-                this.totalPages.set(response.pages);
-            }
+            const response = await firstValueFrom(this.reportService.getAdminReports(
+                this.currentPage(), this.statusFilter, this.categoryFilter
+            ));
+            this.reports.set(response.items);
+            this.totalPages.set(response.totalPages);
         } catch (error) {
             console.error('Failed to load reports:', error);
         } finally {
@@ -258,18 +257,21 @@ export class AdminReportsComponent implements OnInit {
 
     async updateStatus(reportId: string, event: Event): Promise<void> {
         const select = event.target as HTMLSelectElement;
-        const newStatus = select.value;
-        if (!newStatus) return;
+        const newStatus = select.value as ReportStatus;
+        const notes = prompt('Add a note for the reporter (optional)');
+        if (notes === null) {
+            this.loadReports(); // Cancelled, so put the old value back
+            return;
+        }
 
         try {
-            await this.http.patch(`${environment.apiUrl}/admin/reports/${reportId}/status`, {
-                status: newStatus
-            }).toPromise();
+            await firstValueFrom(this.reportService.setStatus(reportId, newStatus, notes || undefined));
 
             this.toastService.success('Status updated');
             this.loadReports();
         } catch (error) {
-            this.toastService.error('Failed to update status');
+            this.toastService.error(errorMessage(error, 'Failed to update status'));
+            this.loadReports();
         }
     }
 

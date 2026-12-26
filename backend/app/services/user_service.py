@@ -1,7 +1,7 @@
 """
 User service for authentication and user management.
 """
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Optional
 import uuid
 
@@ -19,6 +19,7 @@ from app.core.security import (
     generate_verification_code,
 )
 from app.core.config import settings
+from app.core.time import utcnow
 from app.schemas.user import (
     AnonymousAuthRequest,
     UserRegisterRequest,
@@ -80,16 +81,18 @@ class UserService:
             )
             self.db.add(user)
             await self.db.flush()
+        elif user.status != UserStatus.ACTIVE:
+            raise PermissionError(f"Account is {user.status.value}")
         
         # Update device session
         await self._update_device_session(user.id, device_hash, request.platform, request.app_version)
         
         # Update last active
-        user.last_active = datetime.utcnow()
+        user.last_active = utcnow()
         await self.db.commit()
         
         # Create token
-        token = create_anonymous_token(request.device_fingerprint)
+        token = create_anonymous_token(user.id)
         
         return TokenResponse(
             access_token=token,
@@ -125,6 +128,7 @@ class UserService:
             # Upgrade anonymous to identified
             user.email = request.email.lower() if request.email else None
             user.phone = request.phone
+            user.display_name = request.display_name
             user.password_hash = get_password_hash(request.password)
             user.role = UserRole.USER
         else:
@@ -132,6 +136,7 @@ class UserService:
             user = User(
                 email=request.email.lower() if request.email else None,
                 phone=request.phone,
+                display_name=request.display_name,
                 password_hash=get_password_hash(request.password),
                 role=UserRole.USER,
                 trust_score=settings.TRUST_INITIAL
@@ -140,7 +145,7 @@ class UserService:
         
         # Generate verification code
         user.verification_code = generate_verification_code()
-        user.verification_expires = datetime.utcnow() + timedelta(hours=24)
+        user.verification_expires = utcnow() + timedelta(hours=24)
         
         await self.db.commit()
         
@@ -176,7 +181,7 @@ class UserService:
             raise ValueError(f"Account is {user.status.value}")
         
         # Update last active
-        user.last_active = datetime.utcnow()
+        user.last_active = utcnow()
         await self.db.commit()
         
         # Create token
@@ -200,7 +205,7 @@ class UserService:
         if user.verification_code != code:
             return False
         
-        if user.verification_expires and user.verification_expires < datetime.utcnow():
+        if user.verification_expires and user.verification_expires < utcnow():
             return False
         
         # Mark as verified
@@ -268,7 +273,7 @@ class UserService:
         session = result.scalar_one_or_none()
         
         if session:
-            session.last_seen = datetime.utcnow()
+            session.last_seen = utcnow()
             session.platform = platform or session.platform
             session.app_version = app_version or session.app_version
         else:

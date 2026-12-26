@@ -1,18 +1,16 @@
-import { Component, inject, signal, OnInit } from '@angular/core';
+import { Component, computed, inject, signal, OnInit } from '@angular/core';
 import { CommonModule } from '@angular/common';
-import { RouterModule, Router } from '@angular/router';
-import { FormBuilder, FormGroup, ReactiveFormsModule, Validators } from '@angular/forms';
+import { RouterModule } from '@angular/router';
+import { FormsModule } from '@angular/forms';
 
 import { AuthService } from '../../core/services/auth.service';
 import { ToastService } from '../../core/services/toast.service';
 import { StorageService } from '../../core/services/storage.service';
-import { User } from '../../core/models';
-import { LoadingSpinnerComponent } from '../../shared/components';
 
 @Component({
     selector: 'app-profile',
     standalone: true,
-    imports: [CommonModule, RouterModule, ReactiveFormsModule, LoadingSpinnerComponent],
+    imports: [CommonModule, RouterModule, FormsModule],
     template: `
     <div class="profile-container">
       <header class="page-header">
@@ -35,7 +33,7 @@ import { LoadingSpinnerComponent } from '../../shared/components';
             }
           </div>
           <span class="trust-badge" [style.background]="getTrustColor()">
-            Trust: {{ user()!.trustScore?.toFixed(1) || '1.0' }}
+            Trust: {{ user()!.trustScore.toFixed(0) }}
           </span>
         </div>
 
@@ -73,17 +71,6 @@ import { LoadingSpinnerComponent } from '../../shared/components';
           
           <div class="setting-item">
             <div class="setting-info">
-              <span class="setting-label">Push Notifications</span>
-              <span class="setting-description">Get notified about your reports</span>
-            </div>
-            <label class="toggle">
-              <input type="checkbox" [(ngModel)]="notificationsEnabled" (change)="updateNotifications()" />
-              <span class="toggle-slider"></span>
-            </label>
-          </div>
-
-          <div class="setting-item">
-            <div class="setting-info">
               <span class="setting-label">Location Sharing</span>
               <span class="setting-description">Required for creating reports</span>
             </div>
@@ -109,7 +96,7 @@ import { LoadingSpinnerComponent } from '../../shared/components';
         <div class="settings-section">
           <h3>Storage</h3>
           <div class="storage-info">
-            <span>Local data: {{ getStorageSize() }}</span>
+            <span>Local data: {{ storageSize() }}</span>
             <button class="btn btn-outline btn-sm" (click)="clearCache()">Clear Cache</button>
           </div>
         </div>
@@ -118,10 +105,7 @@ import { LoadingSpinnerComponent } from '../../shared/components';
         @if (!user()!.isAnonymous) {
           <div class="settings-section">
             <h3>Account</h3>
-            <button class="btn btn-outline btn-block" (click)="editProfile()">
-              Edit Profile
-            </button>
-            <button class="btn btn-outline btn-danger btn-block" (click)="logout()">
+            <button class="btn btn-danger btn-block" (click)="logout()">
               Sign Out
             </button>
           </div>
@@ -389,37 +373,24 @@ export class ProfileComponent implements OnInit {
     private authService = inject(AuthService);
     private toastService = inject(ToastService);
     private storageService = inject(StorageService);
-    private router = inject(Router);
 
     user = this.authService.user;
 
-    notificationsEnabled = true;
     darkMode = false;
     locationEnabled = signal(false);
+    storageSize = signal('…');
 
-    stats = signal({
-        reportsCount: 0,
-        validationsCount: 0,
-        verifiedCount: 0
-    });
+    stats = computed(() => ({
+        reportsCount: this.user()?.reportsSubmitted ?? 0,
+        validationsCount: this.user()?.validationsGiven ?? 0,
+        verifiedCount: this.user()?.reportsConfirmed ?? 0
+    }));
 
     ngOnInit(): void {
-        this.loadStats();
+        this.authService.loadUser();
+        this.loadStorageSize();
         this.checkLocationPermission();
         this.loadThemePreference();
-    }
-
-    async loadStats(): Promise<void> {
-        try {
-            const reports = await this.storageService.getAllReports();
-            this.stats.set({
-                reportsCount: reports.length,
-                validationsCount: 0, // TODO: Load from server
-                verifiedCount: reports.filter(r => r.status === 'verified').length
-            });
-        } catch (error) {
-            console.error('Failed to load stats:', error);
-        }
     }
 
     async checkLocationPermission(): Promise<void> {
@@ -444,16 +415,11 @@ export class ProfileComponent implements OnInit {
     }
 
     getTrustColor(): string {
-        const score = this.user()?.trustScore || 1;
-        if (score >= 4) return 'var(--success)';
-        if (score >= 2.5) return 'var(--primary)';
-        if (score >= 1.5) return 'var(--warning)';
+        const score = this.user()?.trustScore ?? 0;
+        if (score >= 75) return 'var(--success)';
+        if (score >= 50) return 'var(--primary)';
+        if (score >= 25) return 'var(--warning)';
         return 'var(--danger)';
-    }
-
-    updateNotifications(): void {
-        // TODO: Implement push notification toggle
-        this.toastService.info(this.notificationsEnabled ? 'Notifications enabled' : 'Notifications disabled');
     }
 
     updateTheme(): void {
@@ -461,15 +427,9 @@ export class ProfileComponent implements OnInit {
         localStorage.setItem('theme', this.darkMode ? 'dark' : 'light');
     }
 
-    getStorageSize(): string {
-        // Estimate storage usage
-        if ('storage' in navigator && 'estimate' in navigator.storage) {
-            navigator.storage.estimate().then(estimate => {
-                const used = estimate.usage || 0;
-                console.log('Storage used:', this.formatBytes(used));
-            });
-        }
-        return 'Calculating...';
+    async loadStorageSize(): Promise<void> {
+        const estimate = await navigator.storage?.estimate();
+        this.storageSize.set(estimate ? this.formatBytes(estimate.usage || 0) : 'unknown');
     }
 
     private formatBytes(bytes: number): string {
@@ -491,15 +451,9 @@ export class ProfileComponent implements OnInit {
         }
     }
 
-    editProfile(): void {
-        // TODO: Implement profile edit
-        this.toastService.info('Coming soon!');
-    }
-
     logout(): void {
         if (confirm('Sign out?')) {
             this.authService.logout();
-            this.router.navigate(['/']);
         }
     }
 }

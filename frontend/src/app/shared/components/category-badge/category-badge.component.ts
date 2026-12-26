@@ -1,7 +1,7 @@
-import { Component, Input, computed } from '@angular/core';
+import { Component, Input } from '@angular/core';
 import { CommonModule } from '@angular/common';
 
-import { ReportCategory, CATEGORY_META } from '../../core/models';
+import { ReportCategory, CATEGORY_META } from '../../../core/models';
 
 @Component({
     selector: 'app-category-badge',
@@ -39,12 +39,12 @@ export class CategoryBadgeComponent {
     @Input({ required: true }) category!: ReportCategory;
     @Input() showLabel = true;
 
-    meta = computed(() => {
+    meta() {
         return CATEGORY_META[this.category] || {
             label: this.category,
             icon: '📌',
             color: '#6b7280',
             description: ''
         };
-    });
+    }
 }

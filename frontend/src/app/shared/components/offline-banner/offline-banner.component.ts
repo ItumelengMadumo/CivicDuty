@@ -1,8 +1,8 @@
 import { Component, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 
-import { NetworkService } from '../../core/services/network.service';
-import { ReportService } from '../../core/services/report.service';
+import { NetworkService } from '../../../core/services/network.service';
+import { ReportService } from '../../../core/services/report.service';
 
 @Component({
     selector: 'app-offline-banner',

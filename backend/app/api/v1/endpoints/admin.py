@@ -4,20 +4,23 @@ Admin/Moderation API endpoints.
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status, Query
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func, and_
+from sqlalchemy import select, func, and_, or_
+import math
 import uuid
 
 from app.db.session import get_db
 from app.models.user import User, UserRole, UserStatus
-from app.models.report import Report, ReportStatus, Category
+from app.models.report import Report, ReportCategory, ReportStatus, Category
 from app.models.validation import ModerationAction
 from app.services.report_service import ReportService
 from app.services.user_service import UserService
 from app.services.export_service import ExportService
 from app.core.security import require_auth, require_identified_user, TokenData
-from app.schemas.report import ReportResponse
+from app.core.time import utcnow
+from app.schemas.report import ReportFilterRequest, ReportListResponse, ReportResponse
+from app.schemas.user import UserProfileResponse
 from app.schemas.export import ExportCreateRequest, ExportResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class AdminStatsResponse(BaseModel):
@@ -28,6 +31,26 @@ class AdminStatsResponse(BaseModel):
     total_users: int
     active_users_30d: int
     total_validations: int
+    open_reports: int
+    reports_today: int
+    validations_today: int
+
+
+class StatusUpdateRequest(BaseModel):
+    status: ReportStatus
+    notes: Optional[str] = Field(None, max_length=2000)
+
+
+class RoleUpdateRequest(BaseModel):
+    role: UserRole
+
+
+class UserListResponse(BaseModel):
+    items: List[UserProfileResponse]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
 
 
 class ModerationReviewRequest(BaseModel):
@@ -52,6 +75,11 @@ class CategoryCreateRequest(BaseModel):
 
 
 router = APIRouter(prefix="/admin", tags=["Admin"])
+
+CLOSED_STATUSES = (ReportStatus.RESOLVED, ReportStatus.REJECTED, ReportStatus.DUPLICATE)
+
+# DRAFT and PENDING_UPLOAD only ever exist on the reporter's device
+ASSIGNABLE_STATUSES = frozenset(ReportStatus) - {ReportStatus.DRAFT, ReportStatus.PENDING_UPLOAD}
 
 
 async def require_moderator(
@@ -88,7 +116,7 @@ async def get_admin_stats(
     db: AsyncSession = Depends(get_db)
 ):
     """Get platform statistics for moderators."""
-    from datetime import datetime, timedelta
+    from datetime import timedelta
     from app.models.validation import Validation
     
     # Report counts
@@ -105,13 +133,24 @@ async def get_admin_stats(
     
     # User counts
     total_users = (await db.execute(select(func.count(User.id)))).scalar()
-    thirty_days_ago = datetime.utcnow() - timedelta(days=30)
+    thirty_days_ago = utcnow() - timedelta(days=30)
     active_users = (await db.execute(
         select(func.count(User.id)).where(User.last_active >= thirty_days_ago)
     )).scalar()
     
     # Validation count
     total_validations = (await db.execute(select(func.count(Validation.id)))).scalar()
+    
+    open_reports = (await db.execute(
+        select(func.count(Report.id)).where(Report.status.not_in(CLOSED_STATUSES))
+    )).scalar()
+    one_day_ago = utcnow() - timedelta(days=1)
+    reports_today = (await db.execute(
+        select(func.count(Report.id)).where(Report.created_at >= one_day_ago)
+    )).scalar()
+    validations_today = (await db.execute(
+        select(func.count(Validation.id)).where(Validation.created_at >= one_day_ago)
+    )).scalar()
     
     return AdminStatsResponse(
         total_reports=total_reports or 0,
@@ -120,8 +159,69 @@ async def get_admin_stats(
         resolved=resolved or 0,
         total_users=total_users or 0,
         active_users_30d=active_users or 0,
-        total_validations=total_validations or 0
+        total_validations=total_validations or 0,
+        open_reports=open_reports or 0,
+        reports_today=reports_today or 0,
+        validations_today=validations_today or 0
     )
+
+
+@router.get("/reports", response_model=ReportListResponse)
+async def list_all_reports(
+    status_filter: Optional[ReportStatus] = Query(None, alias="status"),
+    category: Optional[ReportCategory] = Query(None),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    moderator: User = Depends(require_moderator),
+    db: AsyncSession = Depends(get_db)
+):
+    """List every report, newest first."""
+    filters = ReportFilterRequest(
+        statuses=[status_filter] if status_filter else None,
+        categories=[category] if category else None,
+        page=page,
+        page_size=page_size
+    )
+    return await ReportService(db).list_reports(filters, moderator.id)
+
+
+@router.patch("/reports/{report_id}/status", response_model=ReportResponse)
+async def set_report_status(
+    report_id: uuid.UUID,
+    request: StatusUpdateRequest,
+    moderator: User = Depends(require_moderator),
+    db: AsyncSession = Depends(get_db)
+):
+    """Move a report to a new status, including in progress and resolved."""
+    if request.status not in ASSIGNABLE_STATUSES:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Status cannot be set by staff")
+    
+    service = ReportService(db)
+    report = await service.get_by_id(report_id)
+    if not report:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report not found")
+    
+    previous_status = report.status
+    if previous_status != request.status:
+        db.add(ModerationAction(
+            moderator_id=moderator.id,
+            target_type="report",
+            target_id=report_id,
+            action="set_status",
+            reason=request.notes,
+            previous_state=previous_status.value,
+            new_state=request.status.value
+        ))
+        report = await service.update_status(
+            report_id,
+            request.status,
+            changed_by_id=moderator.id,
+            change_source="moderator",
+            notes=request.notes
+        )
+    
+    reporter = await db.get(User, report.reporter_id)
+    return service._to_response(report, reporter, moderator.id)
 
 
 @router.get("/reports/review", response_model=List[ReportResponse])
@@ -176,6 +276,8 @@ async def review_report(
     if not report:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report not found")
     
+    previous_status = report.status
+    
     # Determine new status based on action
     status_map = {
         "approve": ReportStatus.COMMUNITY_CONFIRMED,
@@ -208,7 +310,7 @@ async def review_report(
         target_id=report_id,
         action=request.action,
         reason=request.reason,
-        previous_state=report.status.value,
+        previous_state=previous_status.value,
         new_state=new_status.value
     )
     db.add(action)
@@ -225,6 +327,68 @@ async def review_report(
     await db.commit()
     
     return {"message": f"Report {request.action}d successfully"}
+
+
+@router.get("/users", response_model=UserListResponse)
+async def list_users(
+    search: Optional[str] = Query(None, max_length=100),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db)
+):
+    """List users, newest first, optionally matching a name, email or phone (admin only)."""
+    query = select(User)
+    if search:
+        query = query.where(or_(
+            User.email.icontains(search, autoescape=True),
+            User.display_name.icontains(search, autoescape=True),
+            User.phone.icontains(search, autoescape=True)
+        ))
+    
+    total = (await db.execute(select(func.count()).select_from(query.subquery()))).scalar() or 0
+    result = await db.execute(
+        query.order_by(User.created_at.desc()).offset((page - 1) * page_size).limit(page_size)
+    )
+    
+    return UserListResponse(
+        items=[UserProfileResponse.model_validate(u) for u in result.scalars()],
+        total=total,
+        page=page,
+        page_size=page_size,
+        total_pages=math.ceil(total / page_size)
+    )
+
+
+@router.patch("/users/{user_id}/role", response_model=UserProfileResponse)
+async def set_user_role(
+    user_id: uuid.UUID,
+    request: RoleUpdateRequest,
+    admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db)
+):
+    """Change a registered user's role (admin only)."""
+    user = await db.get(User, user_id)
+    if not user:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    if user.id == admin.id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="You cannot change your own role")
+    if user.is_anonymous or request.role == UserRole.ANONYMOUS:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only registered users have roles")
+    
+    previous_role = user.role
+    user.role = request.role
+    db.add(ModerationAction(
+        moderator_id=admin.id,
+        target_type="user",
+        target_id=user_id,
+        action="set_role",
+        previous_state=previous_role.value,
+        new_state=request.role.value
+    ))
+    await db.commit()
+    
+    return UserProfileResponse.model_validate(user)
 
 
 @router.post("/users/{user_id}/moderate")
@@ -314,7 +478,7 @@ async def create_export(
     service = ExportService(db)
     
     bounds = None
-    if all([request.north, request.south, request.east, request.west]):
+    if None not in (request.north, request.south, request.east, request.west):
         bounds = {
             "north": request.north,
             "south": request.south,

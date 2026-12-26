@@ -1,20 +1,11 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
-import { Observable, map } from 'rxjs';
+import { firstValueFrom } from 'rxjs';
 
-import { environment } from '../../../../environments/environment';
+import { environment } from '@env/environment';
 import { Validation, ValidationCreate, ValidationType } from '../models';
+import { isRetryable } from '../api-error';
 import { StorageService } from './storage.service';
-import { NetworkService } from './network.service';
-import { AuthService } from './auth.service';
-
-export interface ValidationStats {
-    total: number;
-    confirmations: number;
-    flags: number;
-    spam: number;
-    uniqueUsers: number;
-}
 
 @Injectable({
     providedIn: 'root'
@@ -22,166 +13,72 @@ export interface ValidationStats {
 export class ValidationService {
     private http = inject(HttpClient);
     private storage = inject(StorageService);
-    private network = inject(NetworkService);
-    private auth = inject(AuthService);
 
     private readonly baseUrl = `${environment.apiUrl}/validations`;
 
     /**
-     * Create a validation for a report.
+     * Respond to a report. Returns false if there was no connection and the
+     * response was queued for later.
      */
-    async createValidation(validation: ValidationCreate): Promise<Validation | null> {
-        // Check if user has already validated this report
-        const existing = await this.getUserValidation(validation.reportId);
-        if (existing) {
-            throw new Error('You have already validated this report');
-        }
-
-        if (this.network.isOnline()) {
-            try {
-                const result = await this.http.post<Validation>(this.baseUrl, validation).toPromise();
-                return result || null;
-            } catch (error: any) {
-                // Queue for later sync if offline
-                await this.queueValidation(validation);
-                return null;
-            }
-        } else {
-            // Queue for later sync
-            await this.queueValidation(validation);
-            return null;
+    async createValidation(validation: ValidationCreate): Promise<boolean> {
+        try {
+            await this.send(validation);
+            return true;
+        } catch (error) {
+            if (!isRetryable(error)) throw error;
+            await this.storage.addToSyncQueue('validation', 'create', validation);
+            return false;
         }
     }
 
     /**
-     * Get validations for a report.
+     * Send a response straight to the server.
      */
-    getReportValidations(reportId: string): Observable<Validation[]> {
-        return this.http.get<Validation[]>(`${this.baseUrl}/report/${reportId}`);
+    async send(validation: ValidationCreate): Promise<void> {
+        await firstValueFrom(this.http.post(this.baseUrl, {
+            report_id: validation.reportId,
+            validation_type: validation.validationType,
+            latitude: validation.latitude,
+            longitude: validation.longitude
+        }));
     }
 
     /**
-     * Get validation statistics for a report.
+     * Get the responses to a report, newest first.
      */
-    getReportStats(reportId: string): Observable<ValidationStats> {
-        return this.http.get<ValidationStats>(`${this.baseUrl}/report/${reportId}/stats`);
+    async getReportValidations(reportId: string): Promise<Validation[]> {
+        const items = await firstValueFrom(this.http.get<any[]>(`${this.baseUrl}/reports/${reportId}`));
+        return items.map(toValidation);
     }
 
     /**
-     * Get user's validation for a specific report.
+     * Get the current user's response to a report, if any.
      */
     async getUserValidation(reportId: string): Promise<Validation | null> {
-        const user = this.auth.user();
-        if (!user) return null;
-
-        try {
-            const validation = await this.http.get<Validation | null>(
-                `${this.baseUrl}/user/${user.id}/report/${reportId}`
-            ).toPromise();
-            return validation || null;
-        } catch {
-            return null;
-        }
-    }
-
-    /**
-     * Delete a validation.
-     */
-    async deleteValidation(validationId: string): Promise<void> {
-        await this.http.delete(`${this.baseUrl}/${validationId}`).toPromise();
-    }
-
-    /**
-     * Queue validation for offline sync.
-     */
-    private async queueValidation(validation: ValidationCreate): Promise<void> {
-        await this.storage.addToSyncQueue({
-            id: crypto.randomUUID(),
-            type: 'validation',
-            action: 'create',
-            data: validation,
-            timestamp: Date.now(),
-            attempts: 0
-        });
-    }
-
-    /**
-     * Check if user can validate a report.
-     */
-    async canValidate(reportId: string, reporterId: string): Promise<boolean> {
-        const user = this.auth.user();
-
-        // Must be logged in
-        if (!user) return false;
-
-        // Cannot validate own reports
-        if (user.id === reporterId) return false;
-
-        // Cannot validate twice
-        const existing = await this.getUserValidation(reportId);
-        if (existing) return false;
-
-        return true;
+        const summary = await firstValueFrom(this.http.get<any>(`${this.baseUrl}/reports/${reportId}/summary`));
+        return summary.user_validation ? toValidation(summary.user_validation) : null;
     }
 
     /**
      * Get validation type options with descriptions.
      */
-    getValidationTypes(): { value: ValidationType; label: string; description: string }[] {
+    getValidationTypes(): { value: ValidationType; label: string; icon: string; description: string }[] {
         return [
-            {
-                value: 'confirmation',
-                label: 'Confirm',
-                description: 'I can verify this issue exists'
-            },
-            {
-                value: 'flag',
-                label: 'Flag',
-                description: 'This report seems inaccurate or misleading'
-            },
-            {
-                value: 'spam',
-                label: 'Report Spam',
-                description: 'This is spam or inappropriate content'
-            }
+            { value: 'confirm', label: 'Confirm', icon: '✓', description: 'I have seen this issue too' },
+            { value: 'flag_false', label: 'Inaccurate', icon: '⚠', description: 'This report seems wrong' },
+            { value: 'flag_duplicate', label: 'Duplicate', icon: '⧉', description: 'This was already reported' },
+            { value: 'flag_malicious', label: 'Abuse', icon: '🚫', description: 'This is spam or abusive' }
         ];
     }
+}
 
-    /**
-     * Calculate weighted validation score.
-     */
-    calculateScore(validations: Validation[]): number {
-        if (validations.length === 0) return 0;
-
-        let weightedSum = 0;
-        let totalWeight = 0;
-
-        for (const v of validations) {
-            const weight = v.validatorTrustScore || 1;
-            let value: number;
-
-            switch (v.type) {
-                case 'confirmation':
-                    value = 1;
-                    break;
-                case 'flag':
-                    value = -1;
-                    break;
-                case 'spam':
-                    value = -2;
-                    break;
-                default:
-                    value = 0;
-            }
-
-            // Add proximity bonus
-            const proximityBonus = v.proximityMeters && v.proximityMeters < 100 ? 0.5 : 0;
-            const mediaBonus = v.mediaCount && v.mediaCount > 0 ? 0.25 : 0;
-
-            weightedSum += value * weight * (1 + proximityBonus + mediaBonus);
-            totalWeight += weight;
-        }
-
-        return weightedSum / totalWeight;
-    }
+function toValidation(data: any): Validation {
+    return {
+        id: data.id,
+        reportId: data.report_id,
+        validationType: data.validation_type,
+        weight: data.weight,
+        distanceFromReport: data.distance_from_report ?? undefined,
+        createdAt: new Date(data.created_at)
+    };
 }

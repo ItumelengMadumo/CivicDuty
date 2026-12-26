@@ -6,6 +6,7 @@ from typing import Optional, List
 from pydantic import BaseModel, Field, field_validator
 import uuid
 
+from app.core.time import UtcDatetime
 from app.models.report import ReportCategory, ReportStatus
 
 
@@ -32,15 +33,17 @@ class ReportCreateRequest(BaseModel):
     client_id: Optional[str] = Field(None, max_length=64)  # For offline sync
     category: ReportCategory
     subcategory: Optional[str] = Field(None, max_length=100)
-    description: Optional[str] = Field(None, max_length=500)  # Keep short
+    title: Optional[str] = Field(None, max_length=100)
+    description: Optional[str] = Field(None, max_length=2000)
+    address: Optional[str] = Field(None, max_length=500)
     latitude: float = Field(..., ge=-90, le=90)
     longitude: float = Field(..., ge=-180, le=180)
     location_accuracy: Optional[float] = Field(None, ge=0)
-    captured_at: datetime
+    captured_at: UtcDatetime
     
-    @field_validator('description')
+    @field_validator('title', 'description', 'address')
     @classmethod
-    def clean_description(cls, v):
+    def strip_text(cls, v):
         if v:
             # Basic sanitization
             return v.strip()
@@ -49,7 +52,8 @@ class ReportCreateRequest(BaseModel):
 
 class ReportUpdateRequest(BaseModel):
     """Request to update a report (limited fields)."""
-    description: Optional[str] = Field(None, max_length=500)
+    title: Optional[str] = Field(None, max_length=100)
+    description: Optional[str] = Field(None, max_length=2000)
     subcategory: Optional[str] = Field(None, max_length=100)
 
 
@@ -59,8 +63,8 @@ class ReportFilterRequest(BaseModel):
     statuses: Optional[List[ReportStatus]] = None
     min_score: Optional[float] = None
     max_score: Optional[float] = None
-    date_from: Optional[datetime] = None
-    date_to: Optional[datetime] = None
+    date_from: Optional[UtcDatetime] = None
+    date_to: Optional[UtcDatetime] = None
     
     # Geographic bounds
     north: Optional[float] = Field(None, ge=-90, le=90)
@@ -127,6 +131,7 @@ class ReportResponse(BaseModel):
     client_id: Optional[str] = None
     category: ReportCategory
     subcategory: Optional[str] = None
+    title: Optional[str] = None
     description: Optional[str] = None
     
     # Location

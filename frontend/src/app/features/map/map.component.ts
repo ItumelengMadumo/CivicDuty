@@ -1,12 +1,14 @@
 import { Component, OnInit, OnDestroy, inject, signal, computed, ViewChild, ElementRef } from '@angular/core';
 import { CommonModule } from '@angular/common';
-import { Router, RouterModule } from '@angular/router';
+import { RouterModule } from '@angular/router';
 import * as L from 'leaflet';
+import { firstValueFrom } from 'rxjs';
 
 import { ReportService } from '../../core/services/report.service';
 import { LocationService } from '../../core/services/location.service';
-import { NetworkService } from '../../core/services/network.service';
-import { Report, CATEGORY_META, STATUS_META } from '../../core/models';
+import { ToastService } from '../../core/services/toast.service';
+import { environment } from '@env/environment';
+import { Report, ReportMapItem, CATEGORY_META, STATUS_META } from '../../core/models';
 import { LoadingSpinnerComponent, CategoryBadgeComponent, StatusBadgeComponent } from '../../shared/components';
 
 @Component({
@@ -75,8 +77,8 @@ import { LoadingSpinnerComponent, CategoryBadgeComponent, StatusBadgeComponent }
             <app-category-badge [category]="selectedReport()!.category" />
             <app-status-badge [status]="selectedReport()!.status" />
           </div>
-          <h3 class="report-title">{{ selectedReport()!.title }}</h3>
-          <p class="report-description">{{ selectedReport()!.description | slice:0:150 }}...</p>
+          <h3 class="report-title">{{ selectedReport()!.title || 'Untitled report' }}</h3>
+          <p class="report-description">{{ selectedReport()!.description | slice:0:150 }}</p>
           <div class="report-meta">
             <span>📍 {{ selectedReport()!.address || 'Unknown location' }}</span>
             <span>📅 {{ selectedReport()!.createdAt | date:'shortDate' }}</span>
@@ -88,7 +90,7 @@ import { LoadingSpinnerComponent, CategoryBadgeComponent, StatusBadgeComponent }
             </span>
             <span class="stat">
               <span class="stat-icon">📷</span>
-              {{ selectedReport()!.mediaCount || 0 }} media
+              {{ selectedReport()!.media.length }} media
             </span>
           </div>
           <a [routerLink]="['/report', selectedReport()!.id]" class="btn btn-primary btn-block">
@@ -103,17 +105,18 @@ import { LoadingSpinnerComponent, CategoryBadgeComponent, StatusBadgeComponent }
       }
 
       <!-- FAB for new report -->
-      <button class="fab" routerLink="/report/new">
-        <span class="fab-icon">+</span>
-      </button>
+      @if (!selectedReport()) {
+        <button class="fab" routerLink="/report/new" aria-label="New report">
+          <span class="fab-icon">+</span>
+        </button>
+      }
     </div>
   `,
     styles: [`
     .map-container {
       position: relative;
       width: 100%;
-      height: calc(100vh - 4rem);
-      height: calc(100dvh - 4rem);
+      height: calc(100dvh - var(--nav-height));
     }
 
     .map {
@@ -224,7 +227,7 @@ import { LoadingSpinnerComponent, CategoryBadgeComponent, StatusBadgeComponent }
 
     .report-panel {
       position: absolute;
-      bottom: 5rem;
+      bottom: 1rem;
       left: 1rem;
       right: 1rem;
       max-width: 400px;
@@ -319,15 +322,6 @@ import { LoadingSpinnerComponent, CategoryBadgeComponent, StatusBadgeComponent }
     }
 
     @media (min-width: 768px) {
-      .map-container {
-        height: 100vh;
-      }
-
-      .fab {
-        bottom: 2rem;
-        right: 2rem;
-      }
-
       .report-panel {
         bottom: 2rem;
         left: 2rem;
@@ -338,10 +332,9 @@ import { LoadingSpinnerComponent, CategoryBadgeComponent, StatusBadgeComponent }
 export class MapComponent implements OnInit, OnDestroy {
     @ViewChild('mapContainer', { static: true }) mapContainer!: ElementRef;
 
-    private router = inject(Router);
     private reportService = inject(ReportService);
     locationService = inject(LocationService);
-    private networkService = inject(NetworkService);
+    private toastService = inject(ToastService);
 
     private map!: L.Map;
     private markersLayer!: L.LayerGroup;
@@ -350,10 +343,10 @@ export class MapComponent implements OnInit, OnDestroy {
     isLoading = signal(false);
     showFilters = signal(false);
     selectedReport = signal<Report | null>(null);
-    reports = signal<Report[]>([]);
+    reports = signal<ReportMapItem[]>([]);
 
     selectedCategories = signal<string[]>([]);
-    selectedStatuses = signal<string[]>(['pending', 'verified', 'in_progress']);
+    selectedStatuses = signal<string[]>([]);
 
     categoryOptions = Object.entries(CATEGORY_META).map(([value, meta]) => ({
         value,
@@ -362,7 +355,7 @@ export class MapComponent implements OnInit, OnDestroy {
     }));
 
     statusOptions = Object.entries(STATUS_META)
-        .filter(([value]) => !['draft', 'archived'].includes(value))
+        .filter(([value]) => !['draft', 'pending_upload'].includes(value))
         .map(([value, meta]) => ({
             value,
             label: meta.label,
@@ -389,8 +382,8 @@ export class MapComponent implements OnInit, OnDestroy {
         });
 
         // Add tile layer with offline fallback
-        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-            attribution: '© OpenStreetMap contributors',
+        L.tileLayer(environment.mapTileUrl, {
+            attribution: environment.mapAttribution,
             maxZoom: 19
         }).addTo(this.map);
 
@@ -399,6 +392,9 @@ export class MapComponent implements OnInit, OnDestroy {
 
         // Initialize markers layer
         this.markersLayer = L.layerGroup().addTo(this.map);
+
+        // Load reports for the area in view
+        this.map.on('moveend', () => this.loadReports());
 
         // Handle map clicks
         this.map.on('click', () => {
@@ -410,8 +406,14 @@ export class MapComponent implements OnInit, OnDestroy {
         const permission = await this.locationService.checkPermission();
 
         if (permission === 'granted') {
+            try {
+                await this.locationService.getCurrentPosition();
+                this.updateUserMarker();
+                this.centerOnUser();
+            } catch {
+                return; // The map still works without a position
+            }
             this.locationService.startWatching();
-            this.updateUserMarker();
         }
     }
 
@@ -431,7 +433,7 @@ export class MapComponent implements OnInit, OnDestroy {
                 iconAnchor: [12, 12]
             });
 
-            this.userMarker = L.marker(latLng, { icon: userIcon }).addTo(this.map);
+            this.userMarker = L.marker(latLng, { icon: userIcon, interactive: false, zIndexOffset: -1000 }).addTo(this.map);
         }
     }
 
@@ -440,17 +442,23 @@ export class MapComponent implements OnInit, OnDestroy {
 
         try {
             const bounds = this.map.getBounds();
-            const reports = await this.reportService.getMapReports(bounds);
+            const reports = await firstValueFrom(this.reportService.getMapReports({
+                north: bounds.getNorth(),
+                south: bounds.getSouth(),
+                east: bounds.getEast(),
+                west: bounds.getWest()
+            }));
             this.reports.set(reports);
             this.renderMarkers(reports);
         } catch (error) {
             console.error('Failed to load reports:', error);
+            this.toastService.error('Could not load reports');
         } finally {
             this.isLoading.set(false);
         }
     }
 
-    private renderMarkers(reports: Report[]): void {
+    private renderMarkers(reports: ReportMapItem[]): void {
         this.markersLayer.clearLayers();
 
         for (const report of reports) {
@@ -477,8 +485,12 @@ export class MapComponent implements OnInit, OnDestroy {
         }
     }
 
-    selectReport(report: Report): void {
-        this.selectedReport.set(report);
+    async selectReport(item: ReportMapItem): Promise<void> {
+        try {
+            this.selectedReport.set(await firstValueFrom(this.reportService.getReport(item.id)));
+        } catch {
+            this.toastService.error('Could not load this report');
+        }
     }
 
     clearSelection(): void {

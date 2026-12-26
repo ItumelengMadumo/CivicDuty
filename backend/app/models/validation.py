@@ -9,6 +9,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.dialects.postgresql import UUID
 import enum
 
+from app.core.time import utcnow
 from app.db.base import Base
 
 
@@ -68,13 +69,13 @@ class Validation(Base):
     
     # Moderation
     is_valid: Mapped[bool] = mapped_column(Boolean, default=True)
-    moderated_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    moderated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     
     __table_args__ = (
-        # Each user can only validate a report once per type
-        UniqueConstraint('report_id', 'user_id', 'validation_type', name='uq_validation_user_type'),
+        # Each user can respond to a report once
+        UniqueConstraint('report_id', 'user_id', name='uq_validations_report_user'),
     )
 
 
@@ -107,7 +108,7 @@ class ModerationAction(Base):
     previous_state: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     new_state: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 # Import to avoid circular imports

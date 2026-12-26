@@ -4,7 +4,6 @@ import { RouterOutlet } from '@angular/router';
 import { BottomNavComponent } from './shared/components/bottom-nav/bottom-nav.component';
 import { ToastComponent } from './shared/components/toast/toast.component';
 import { OfflineBannerComponent } from './shared/components/offline-banner/offline-banner.component';
-import { AuthService } from './core/services/auth.service';
 import { SyncService } from './core/services/sync.service';
 import { NetworkService } from './core/services/network.service';
 
@@ -29,22 +28,21 @@ import { NetworkService } from './core/services/network.service';
       display: block;
       min-height: 100vh;
       min-height: 100dvh;
+      padding-bottom: var(--nav-height);
     }
   `]
 })
 export class AppComponent implements OnInit {
-    private authService = inject(AuthService);
     private syncService = inject(SyncService);
     private networkService = inject(NetworkService);
 
     ngOnInit(): void {
-        // Initialize auth (anonymous or restore session)
-        this.authService.initializeAuth();
-
-        // Start sync service
-        this.syncService.initialize();
+        document.documentElement.dataset['theme'] = localStorage.getItem('theme') || 'light';
 
         // Monitor network status
         this.networkService.initialize();
+
+        // Start sync service
+        this.syncService.initialize();
     }
 }

@@ -1,11 +1,14 @@
-import { Component, OnInit, inject, signal } from '@angular/core';
+import { Component, OnDestroy, OnInit, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
-import { ActivatedRoute, Router, RouterModule } from '@angular/router';
+import { ActivatedRoute, RouterModule } from '@angular/router';
 import * as L from 'leaflet';
+import { firstValueFrom } from 'rxjs';
 
 import { ReportService } from '../../../core/services/report.service';
 import { ValidationService } from '../../../core/services/validation.service';
-import { AuthService } from '../../../core/services/auth.service';
+import { LocationService } from '../../../core/services/location.service';
+import { errorMessage } from '../../../core/api-error';
+import { environment } from '@env/environment';
 import { ToastService } from '../../../core/services/toast.service';
 import { Report, Validation, CATEGORY_META, ValidationType } from '../../../core/models';
 import {
@@ -27,18 +30,7 @@ import {
         <header class="detail-header">
           <button class="back-btn" (click)="goBack()">←</button>
           <h1>Report Details</h1>
-          @if (isOwner()) {
-            <button class="menu-btn" (click)="toggleMenu()">⋮</button>
-          }
         </header>
-
-        @if (showMenu()) {
-          <div class="menu-overlay" (click)="toggleMenu()"></div>
-          <div class="menu-dropdown">
-            <button (click)="editReport()">✏️ Edit</button>
-            <button class="danger" (click)="deleteReport()">🗑️ Delete</button>
-          </div>
-        }
 
         <!-- Hero Image -->
         @if (report()!.media && report()!.media!.length > 0) {
@@ -46,10 +38,10 @@ import {
             <div class="carousel-track" [style.transform]="'translateX(-' + currentMediaIndex() * 100 + '%)'">
               @for (media of report()!.media; track media.id) {
                 <div class="carousel-slide">
-                  @if (media.mediaType === 'image') {
-                    <img [src]="media.url" [alt]="report()!.title" />
+                  @if (media.mediaType === 'photo') {
+                    <img [src]="media.storageUrl" [alt]="report()!.title || 'Report photo'" />
                   } @else {
-                    <video [src]="media.url" controls></video>
+                    <video [src]="media.storageUrl" controls></video>
                   }
                 </div>
               }
@@ -75,7 +67,7 @@ import {
             <app-status-badge [status]="report()!.status" />
           </div>
 
-          <h2 class="report-title">{{ report()!.title }}</h2>
+          <h2 class="report-title">{{ report()!.title || 'Untitled report' }}</h2>
           
           <div class="meta">
             <span>📍 {{ report()!.address || 'Location on map' }}</span>
@@ -96,7 +88,7 @@ import {
             </div>
             <div class="stat">
               <span class="stat-value" [style.color]="getScoreColor()">
-                {{ (report()!.verificationScore || 0).toFixed(1) }}
+                {{ report()!.totalScore.toFixed(0) }}
               </span>
               <span class="stat-label">Score</span>
             </div>
@@ -105,6 +97,20 @@ import {
           <!-- Mini Map -->
           <div class="map-card">
             <div id="detail-map" class="mini-map"></div>
+          </div>
+
+          <!-- Progress -->
+          <div class="history">
+            <h3>Progress</h3>
+            @for (event of report()!.statusHistory; track event.id) {
+              <div class="history-item">
+                <app-status-badge [status]="event.newStatus" />
+                <span class="validation-meta">{{ event.createdAt | date:'medium' }}</span>
+                @if (event.notes) {
+                  <p>{{ event.notes }}</p>
+                }
+              </div>
+            }
           </div>
 
           <!-- Validation Section -->
@@ -133,18 +139,14 @@ import {
             <div class="validations-list">
               <h3>Community Validations ({{ validations().length }})</h3>
               @for (v of validations().slice(0, showAllValidations() ? undefined : 5); track v.id) {
-                <div class="validation-item" [class]="'type-' + v.type">
-                  <span class="validation-icon">
-                    {{ v.type === 'confirmation' ? '✓' : v.type === 'flag' ? '⚠' : '🚫' }}
-                  </span>
+                <div class="validation-item" [class]="'type-' + v.validationType">
+                  <span class="validation-icon">{{ typeOf(v).icon }}</span>
                   <div class="validation-content">
-                    @if (v.comment) {
-                      <p class="validation-comment">{{ v.comment }}</p>
-                    }
+                    <p class="validation-comment">{{ typeOf(v).description }}</p>
                     <span class="validation-meta">
                       {{ v.createdAt | date:'shortDate' }}
-                      @if (v.proximityMeters) {
-                        · {{ v.proximityMeters < 100 ? 'Nearby' : v.proximityMeters + 'm away' }}
+                      @if (v.distanceFromReport !== undefined) {
+                        · {{ v.distanceFromReport < 100 ? 'Nearby' : v.distanceFromReport.toFixed(0) + 'm away' }}
                       }
                     </span>
                   </div>
@@ -186,8 +188,7 @@ import {
       z-index: 100;
     }
 
-    .back-btn,
-    .menu-btn {
+    .back-btn {
       width: 2.5rem;
       height: 2.5rem;
       border: none;
@@ -197,8 +198,7 @@ import {
       border-radius: var(--radius-md);
     }
 
-    .back-btn:hover,
-    .menu-btn:hover {
+    .back-btn:hover {
       background: var(--background);
     }
 
@@ -206,42 +206,6 @@ import {
       flex: 1;
       margin: 0 1rem;
       font-size: 1.125rem;
-    }
-
-    .menu-overlay {
-      position: fixed;
-      inset: 0;
-      z-index: 200;
-    }
-
-    .menu-dropdown {
-      position: absolute;
-      top: 3.5rem;
-      right: 1rem;
-      background: var(--surface);
-      border-radius: var(--radius-md);
-      box-shadow: var(--shadow-lg);
-      overflow: hidden;
-      z-index: 201;
-    }
-
-    .menu-dropdown button {
-      display: block;
-      width: 100%;
-      padding: 0.75rem 1rem;
-      border: none;
-      background: none;
-      text-align: left;
-      cursor: pointer;
-      font-size: 0.875rem;
-    }
-
-    .menu-dropdown button:hover {
-      background: var(--background);
-    }
-
-    .menu-dropdown button.danger {
-      color: var(--danger);
     }
 
     .media-carousel {
@@ -365,6 +329,18 @@ import {
       width: 100%;
     }
 
+    .history {
+      margin-bottom: 1.5rem;
+    }
+
+    .history-item {
+      padding: 0.5rem 0;
+    }
+
+    .history-item p {
+      margin: 0.25rem 0 0;
+    }
+
     .validation-section {
       background: var(--surface);
       padding: 1.25rem;
@@ -400,32 +376,32 @@ import {
       transition: all 0.2s ease;
     }
 
-    .validation-confirmation {
+    .validation-confirm {
       border-color: var(--success);
       color: var(--success);
     }
 
-    .validation-confirmation:hover {
+    .validation-confirm:hover {
       background: var(--success);
       color: white;
     }
 
-    .validation-flag {
+    .validation-flag_false {
       border-color: var(--warning);
       color: var(--warning);
     }
 
-    .validation-flag:hover {
+    .validation-flag_false:hover {
       background: var(--warning);
       color: white;
     }
 
-    .validation-spam {
+    .validation-flag_malicious {
       border-color: var(--danger);
       color: var(--danger);
     }
 
-    .validation-spam:hover {
+    .validation-flag_malicious:hover {
       background: var(--danger);
       color: white;
     }
@@ -462,17 +438,17 @@ import {
       font-size: 0.875rem;
     }
 
-    .type-confirmation .validation-icon {
+    .type-confirm .validation-icon {
       background: rgba(34, 197, 94, 0.1);
       color: var(--success);
     }
 
-    .type-flag .validation-icon {
+    .type-flag_false .validation-icon {
       background: rgba(234, 179, 8, 0.1);
       color: var(--warning);
     }
 
-    .type-spam .validation-icon {
+    .type-flag_malicious .validation-icon {
       background: rgba(239, 68, 68, 0.1);
       color: var(--danger);
     }
@@ -529,19 +505,18 @@ import {
     }
   `]
 })
-export class ReportDetailComponent implements OnInit {
+export class ReportDetailComponent implements OnInit, OnDestroy {
     private route = inject(ActivatedRoute);
-    private router = inject(Router);
     private reportService = inject(ReportService);
     private validationService = inject(ValidationService);
-    private authService = inject(AuthService);
+    private locationService = inject(LocationService);
     private toastService = inject(ToastService);
 
     report = signal<Report | null>(null);
     validations = signal<Validation[]>([]);
     isLoading = signal(true);
     isValidating = signal(false);
-    showMenu = signal(false);
+    canValidate = signal(false);
     showAllValidations = signal(false);
     currentMediaIndex = signal(0);
 
@@ -560,13 +535,11 @@ export class ReportDetailComponent implements OnInit {
         this.isLoading.set(true);
 
         try {
-            const report = await this.reportService.getReport(id);
+            const report = await firstValueFrom(this.reportService.getReport(id));
             this.report.set(report);
 
-            if (report) {
-                this.loadValidations(id);
-                setTimeout(() => this.initMap(), 100);
-            }
+            this.loadValidations(report);
+            setTimeout(() => this.initMap(), 100);
         } catch (error) {
             console.error('Failed to load report:', error);
         } finally {
@@ -574,19 +547,32 @@ export class ReportDetailComponent implements OnInit {
         }
     }
 
-    async loadValidations(reportId: string): Promise<void> {
+    async loadValidations(report: Report): Promise<void> {
         try {
-            const validations = await this.validationService.getReportValidations(reportId).toPromise();
-            this.validations.set(validations || []);
+            const [all, own] = await Promise.all([
+                this.validationService.getReportValidations(report.id),
+                this.validationService.getUserValidation(report.id)
+            ]);
+            this.validations.set(all);
+            this.canValidate.set(!report.isOwnReport && !own);
         } catch (error) {
             console.error('Failed to load validations:', error);
         }
     }
 
+    typeOf(validation: Validation) {
+        return this.validationTypes.find(t => t.value === validation.validationType)!;
+    }
+
+    ngOnDestroy(): void {
+        this.map?.remove();
+    }
+
     private initMap(): void {
         const report = this.report();
-        if (!report) return;
+        if (!report || !document.getElementById('detail-map')) return;
 
+        this.map?.remove();
         this.map = L.map('detail-map', {
             center: [report.latitude, report.longitude],
             zoom: 15,
@@ -595,8 +581,8 @@ export class ReportDetailComponent implements OnInit {
             scrollWheelZoom: false
         });
 
-        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-            attribution: '© OSM'
+        L.tileLayer(environment.mapTileUrl, {
+            attribution: environment.mapAttribution
         }).addTo(this.map);
 
         const meta = CATEGORY_META[report.category];
@@ -610,19 +596,6 @@ export class ReportDetailComponent implements OnInit {
         L.marker([report.latitude, report.longitude], { icon }).addTo(this.map);
     }
 
-    isOwner(): boolean {
-        const user = this.authService.user();
-        const report = this.report();
-        return user !== null && report !== null && user.id === report.reporterId;
-    }
-
-    canValidate(): boolean {
-        const user = this.authService.user();
-        const report = this.report();
-        if (!user || !report) return false;
-        return user.id !== report.reporterId;
-    }
-
     async submitValidation(type: ValidationType): Promise<void> {
         const report = this.report();
         if (!report || this.isValidating()) return;
@@ -630,55 +603,37 @@ export class ReportDetailComponent implements OnInit {
         this.isValidating.set(true);
 
         try {
-            await this.validationService.createValidation({
+            const position = this.locationService.currentPosition();
+            const sent = await this.validationService.createValidation({
                 reportId: report.id,
-                type
+                validationType: type,
+                latitude: position?.latitude,
+                longitude: position?.longitude
             });
 
-            this.toastService.success('Validation submitted!');
-            this.loadReport(report.id);
+            this.canValidate.set(false);
+            if (sent) {
+                this.toastService.success('Thanks, your response was recorded');
+                await this.loadReport(report.id);
+            } else {
+                this.toastService.info('Saved. It will be sent when the connection is back.');
+            }
         } catch (error: any) {
-            this.toastService.error(error.message || 'Failed to submit validation');
+            this.toastService.error(errorMessage(error, 'Failed to submit your response'));
         } finally {
             this.isValidating.set(false);
         }
     }
 
     getScoreColor(): string {
-        const score = this.report()?.verificationScore || 0;
-        if (score >= 3) return 'var(--success)';
-        if (score >= 1) return 'var(--warning)';
+        const score = this.report()?.totalScore || 0;
+        if (score >= 50) return 'var(--success)';
+        if (score >= 20) return 'var(--warning)';
         return 'var(--danger)';
     }
 
     goToMedia(index: number): void {
         this.currentMediaIndex.set(index);
-    }
-
-    toggleMenu(): void {
-        this.showMenu.update(v => !v);
-    }
-
-    editReport(): void {
-        const report = this.report();
-        if (report) {
-            this.router.navigate(['/report', report.id, 'edit']);
-        }
-    }
-
-    async deleteReport(): Promise<void> {
-        const report = this.report();
-        if (!report) return;
-
-        if (confirm('Are you sure you want to delete this report?')) {
-            try {
-                await this.reportService.deleteReport(report.id);
-                this.toastService.success('Report deleted');
-                this.router.navigate(['/my-reports']);
-            } catch (error) {
-                this.toastService.error('Failed to delete report');
-            }
-        }
     }
 
     goBack(): void {

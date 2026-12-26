@@ -6,6 +6,7 @@ from typing import Optional, List
 from pydantic import BaseModel, Field
 import uuid
 
+from app.core.time import UtcDatetime
 from app.models.export import ExportFormat, ExportStatus
 from app.models.report import ReportCategory, ReportStatus
 
@@ -20,8 +21,8 @@ class ExportCreateRequest(BaseModel):
     # Filters
     categories: Optional[List[ReportCategory]] = None
     statuses: Optional[List[ReportStatus]] = None
-    date_from: Optional[datetime] = None
-    date_to: Optional[datetime] = None
+    date_from: Optional[UtcDatetime] = None
+    date_to: Optional[UtcDatetime] = None
     min_score: Optional[float] = None
     
     # Geographic bounds

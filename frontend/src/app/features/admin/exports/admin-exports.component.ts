@@ -4,7 +4,8 @@ import { RouterModule } from '@angular/router';
 import { HttpClient } from '@angular/common/http';
 import { FormsModule } from '@angular/forms';
 
-import { environment } from '../../../../environments/environment';
+import { environment } from '@env/environment';
+import { errorMessage } from '../../../core/api-error';
 import { Export, CATEGORY_META } from '../../../core/models';
 import { LoadingSpinnerComponent } from '../../../shared/components';
 import { ToastService } from '../../../core/services/toast.service';
@@ -30,7 +31,7 @@ import { ToastService } from '../../../core/services/toast.service';
               <select [(ngModel)]="exportForm.format" name="format">
                 <option value="csv">CSV</option>
                 <option value="json">JSON</option>
-                <option value="geojson">GeoJSON</option>
+                <option value="pdf">PDF</option>
               </select>
             </div>
             <div class="form-group">
@@ -52,12 +53,6 @@ import { ToastService } from '../../../core/services/toast.service';
               <label>Date To</label>
               <input type="date" [(ngModel)]="exportForm.dateTo" name="dateTo" />
             </div>
-          </div>
-          <div class="form-group">
-            <label>
-              <input type="checkbox" [(ngModel)]="exportForm.includeMedia" name="includeMedia" />
-              Include media files
-            </label>
           </div>
           <button type="submit" class="btn btn-primary" [disabled]="isCreating()">
             @if (isCreating()) {
@@ -88,11 +83,11 @@ import { ToastService } from '../../../core/services/toast.service';
                 </div>
                 <div class="export-info">
                   <h3>{{ exp.format.toUpperCase() }} Export</h3>
-                  <p>{{ exp.recordCount }} records · {{ formatFileSize(exp.fileSize) }}</p>
+                  <p>{{ exp.reportCount }} records · {{ formatFileSize(exp.fileSize) }}</p>
                   <span class="export-date">{{ exp.createdAt | date:'medium' }}</span>
                 </div>
                 <div class="export-status" [class]="'status-' + exp.status">
-                  @if (exp.status === 'pending') {
+                  @if (exp.status === 'pending' || exp.status === 'processing') {
                     ⏳ Processing
                   } @else if (exp.status === 'completed') {
                     ✓ Ready
@@ -100,10 +95,10 @@ import { ToastService } from '../../../core/services/toast.service';
                     ✕ Failed
                   }
                 </div>
-                @if (exp.status === 'completed' && exp.downloadUrl) {
-                  <a [href]="exp.downloadUrl" class="btn btn-sm btn-primary" download>
+                @if (exp.status === 'completed') {
+                  <button class="btn btn-sm btn-primary" (click)="download(exp.id)">
                     Download
-                  </a>
+                  </button>
                 }
               </div>
             }
@@ -274,8 +269,7 @@ export class AdminExportsComponent implements OnInit {
         format: 'csv',
         category: '',
         dateFrom: '',
-        dateTo: '',
-        includeMedia: false
+        dateTo: ''
     };
 
     categoryOptions = Object.entries(CATEGORY_META).map(([value, meta]) => ({ value, label: meta.label }));
@@ -288,12 +282,20 @@ export class AdminExportsComponent implements OnInit {
         this.isLoading.set(true);
 
         try {
-            const exports = await this.http.get<Export[]>(
-                `${environment.apiUrl}/exports`
+            const exports = await this.http.get<any[]>(
+                `${environment.apiUrl}/admin/exports`
             ).toPromise();
 
             if (exports) {
-                this.exports.set(exports);
+                this.exports.set(exports.map((e): Export => ({
+                    id: e.id,
+                    name: e.name,
+                    format: e.format,
+                    status: e.status,
+                    reportCount: e.report_count,
+                    fileSize: e.file_size ?? undefined,
+                    createdAt: new Date(e.created_at)
+                })));
             }
         } catch (error) {
             console.error('Failed to load exports:', error);
@@ -306,20 +308,33 @@ export class AdminExportsComponent implements OnInit {
         this.isCreating.set(true);
 
         try {
-            const payload: any = { format: this.exportForm.format };
-            if (this.exportForm.category) payload.category = this.exportForm.category;
-            if (this.exportForm.dateFrom) payload.dateFrom = this.exportForm.dateFrom;
-            if (this.exportForm.dateTo) payload.dateTo = this.exportForm.dateTo;
-            if (this.exportForm.includeMedia) payload.includeMedia = true;
+            const { format, category, dateFrom, dateTo } = this.exportForm;
+            const payload: any = { format, name: `Reports ${new Date().toLocaleDateString()}` };
+            if (category) payload.categories = [category];
+            // Whole days in the user's own time zone
+            if (dateFrom) payload.date_from = new Date(`${dateFrom}T00:00:00`).toISOString();
+            if (dateTo) payload.date_to = new Date(`${dateTo}T23:59:59.999`).toISOString();
 
-            await this.http.post(`${environment.apiUrl}/exports`, payload).toPromise();
+            const result = await this.http.post<any>(`${environment.apiUrl}/admin/exports`, payload).toPromise();
+            if (result.status === 'failed') throw new Error('Failed to create export');
 
-            this.toastService.success('Export started! Check back soon.');
+            this.toastService.success('Export ready');
             this.loadExports();
         } catch (error) {
-            this.toastService.error('Failed to create export');
+            this.toastService.error(errorMessage(error, 'Failed to create export'));
         } finally {
             this.isCreating.set(false);
+        }
+    }
+
+    async download(id: string): Promise<void> {
+        try {
+            const link = await this.http.get<{ download_url: string }>(
+                `${environment.apiUrl}/admin/exports/${id}/download`
+            ).toPromise();
+            window.location.assign(link!.download_url);
+        } catch (error) {
+            this.toastService.error(errorMessage(error, 'This export has expired'));
         }
     }
 
@@ -327,7 +342,6 @@ export class AdminExportsComponent implements OnInit {
         switch (format) {
             case 'csv': return '📊';
             case 'json': return '📋';
-            case 'geojson': return '🗺️';
             default: return '📄';
         }
     }

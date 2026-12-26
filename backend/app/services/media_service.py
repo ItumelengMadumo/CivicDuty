@@ -1,25 +1,31 @@
 """
 Media service for handling photo and video uploads.
 """
-from datetime import datetime, timedelta
 from typing import Optional
 import uuid
 import io
 
 import boto3
 from botocore.config import Config
+from botocore.exceptions import ClientError
+from fastapi.concurrency import run_in_threadpool
 from PIL import Image
 
 from app.core.config import settings
+from app.core.time import utcnow
 
 
 class MediaService:
     """Service for media storage and processing."""
     
     def __init__(self):
-        self.s3_client = self._create_s3_client()
+        self.s3_client = self._create_s3_client(settings.S3_ENDPOINT_URL)
+        # Signed URLs embed the host, so they are signed for the address browsers use
+        self.signing_client = self._create_s3_client(
+            settings.S3_PUBLIC_ENDPOINT_URL or settings.S3_ENDPOINT_URL
+        )
     
-    def _create_s3_client(self):
+    def _create_s3_client(self, endpoint_url: Optional[str]):
         """Create S3 client with configuration."""
         config = Config(
             signature_version='s3v4',
@@ -31,8 +37,8 @@ class MediaService:
             'region_name': settings.S3_REGION
         }
         
-        if settings.S3_ENDPOINT_URL:
-            client_kwargs['endpoint_url'] = settings.S3_ENDPOINT_URL
+        if endpoint_url:
+            client_kwargs['endpoint_url'] = endpoint_url
         
         if settings.S3_ACCESS_KEY and settings.S3_SECRET_KEY:
             client_kwargs['aws_access_key_id'] = settings.S3_ACCESS_KEY
@@ -49,7 +55,7 @@ class MediaService:
         """Generate a pre-signed URL for direct upload to S3."""
         key = self._generate_key(media_id, content_type)
         
-        url = self.s3_client.generate_presigned_url(
+        url = self.signing_client.generate_presigned_url(
             'put_object',
             Params={
                 'Bucket': settings.S3_BUCKET_NAME,
@@ -67,7 +73,7 @@ class MediaService:
         expires_in: int = 3600
     ) -> str:
         """Generate a pre-signed URL for downloading media."""
-        return self.s3_client.generate_presigned_url(
+        return self.signing_client.generate_presigned_url(
             'get_object',
             Params={
                 'Bucket': settings.S3_BUCKET_NAME,
@@ -76,23 +82,29 @@ class MediaService:
             ExpiresIn=expires_in
         )
     
-    async def upload_media(
-        self,
-        media_id: uuid.UUID,
-        content: bytes,
-        content_type: str
-    ) -> str:
-        """Upload media directly to S3."""
-        key = self._generate_key(media_id, content_type)
-        
-        self.s3_client.put_object(
+    async def put_file(self, key: str, content: bytes, content_type: str) -> None:
+        """Store a file under the given key."""
+        await run_in_threadpool(
+            self.s3_client.put_object,
             Bucket=settings.S3_BUCKET_NAME,
             Key=key,
             Body=content,
             ContentType=content_type
         )
-        
-        return key
+    
+    async def get_uploaded_size(self, key: str) -> Optional[int]:
+        """Size in bytes of a stored file, or None if it was never uploaded."""
+        try:
+            head = await run_in_threadpool(
+                self.s3_client.head_object,
+                Bucket=settings.S3_BUCKET_NAME,
+                Key=key
+            )
+        except ClientError as e:
+            if e.response["Error"]["Code"] in ("404", "NoSuchKey", "NotFound"):
+                return None
+            raise
+        return head["ContentLength"]
     
     async def generate_thumbnail(
         self,
@@ -160,7 +172,7 @@ class MediaService:
         ext = extensions.get(content_type, 'bin')
         
         # Organize by date
-        now = datetime.utcnow()
+        now = utcnow()
         date_path = now.strftime('%Y/%m/%d')
         
         return f"media/{date_path}/{media_id}.{ext}"

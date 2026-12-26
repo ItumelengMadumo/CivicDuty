@@ -2,11 +2,21 @@
 User-related Pydantic schemas.
 """
 from datetime import datetime
-from typing import Optional
-from pydantic import BaseModel, EmailStr, Field
+from typing import Annotated, Optional
+from pydantic import AfterValidator, BaseModel, EmailStr, Field, model_validator
 import uuid
 
 from app.models.user import UserRole, UserStatus
+
+
+def _within_bcrypt_limit(value: str) -> str:
+    # bcrypt only accepts 72 bytes; reject longer input rather than truncate it
+    if len(value.encode("utf-8")) > 72:
+        raise ValueError("Password must be at most 72 bytes")
+    return value
+
+
+NewPassword = Annotated[str, Field(min_length=8), AfterValidator(_within_bcrypt_limit)]
 
 
 # Base schemas
@@ -27,8 +37,15 @@ class UserRegisterRequest(BaseModel):
     """Request to register an identified account."""
     email: Optional[EmailStr] = None
     phone: Optional[str] = None
-    password: str = Field(..., min_length=8, max_length=128)
+    password: NewPassword
+    display_name: Optional[str] = Field(None, min_length=2, max_length=100)
     device_fingerprint: Optional[str] = None  # Link anonymous history
+    
+    @model_validator(mode="after")
+    def require_contact(self):
+        if not self.email and not self.phone:
+            raise ValueError("An email address or phone number is required")
+        return self
 
 
 class UserLoginRequest(BaseModel):
@@ -52,7 +69,7 @@ class PasswordResetRequest(BaseModel):
 class PasswordChangeRequest(BaseModel):
     """Request to change password."""
     current_password: str
-    new_password: str = Field(..., min_length=8, max_length=128)
+    new_password: NewPassword
 
 
 # Response schemas
@@ -87,8 +104,10 @@ class UserResponse(BaseModel):
 class UserProfileResponse(BaseModel):
     """User's own profile with more details."""
     id: uuid.UUID
+    display_name: Optional[str] = None
     email: Optional[str] = None
     phone: Optional[str] = None
+    is_anonymous: bool
     role: UserRole
     status: UserStatus
     trust_score: float

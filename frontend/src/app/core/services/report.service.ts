@@ -1,21 +1,21 @@
 import { Injectable, signal, computed } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
-import { Observable, map } from 'rxjs';
+import { Observable, firstValueFrom, map } from 'rxjs';
 import { v4 as uuidv4 } from 'uuid';
 
 import { environment } from '@env/environment';
 import {
     Report,
     ReportMapItem,
-    ReportScoreBreakdown,
     ReportFilters,
     PaginatedResponse,
     LocalReport,
     LocalMedia,
-    ReportCategory
+    ReportCategory,
+    ReportStatus
 } from '../models';
 import { StorageService } from './storage.service';
-import { MediaService } from './media.service';
+import { errorMessage, isRetryable } from '../api-error';
 
 @Injectable({
     providedIn: 'root'
@@ -24,14 +24,16 @@ export class ReportService {
     private _localReports = signal<LocalReport[]>([]);
     readonly localReports = this._localReports.asReadonly();
 
+    /** Reports being uploaded right now, so that background sync does not send them twice. */
+    private submitting = new Set<string>();
+
     readonly pendingCount = computed(() =>
-        this._localReports().filter(r => r.status !== 'synced').length
+        this._localReports().filter(r => r.status === 'pending_upload').length
     );
 
     constructor(
         private http: HttpClient,
-        private storage: StorageService,
-        private mediaService: MediaService
+        private storage: StorageService
     ) {
         this.loadLocalReports();
     }
@@ -53,21 +55,19 @@ export class ReportService {
     async createReport(data: {
         category: ReportCategory;
         subcategory?: string;
+        title?: string;
         description?: string;
+        address?: string;
         latitude: number;
         longitude: number;
         locationAccuracy?: number;
-        media: { blob: Blob; type: 'photo' | 'video' }[];
+        media: LocalMedia[];
     }): Promise<LocalReport> {
         const clientId = uuidv4();
         const now = new Date();
 
-        // Process media
-        const processedMedia: LocalMedia[] = [];
-        for (const m of data.media) {
-            const mediaItem = await this.mediaService.processMedia(m.blob, m.type);
-            processedMedia.push(mediaItem);
-            await this.storage.saveMedia(mediaItem, clientId);
+        for (const item of data.media) {
+            await this.storage.saveMedia(item, clientId);
         }
 
         // Create local report
@@ -75,14 +75,16 @@ export class ReportService {
             clientId,
             category: data.category,
             subcategory: data.subcategory,
+            title: data.title,
             description: data.description,
+            address: data.address,
             latitude: data.latitude,
             longitude: data.longitude,
             locationAccuracy: data.locationAccuracy,
             capturedAt: now,
             createdAt: now,
             status: 'draft',
-            media: processedMedia
+            media: data.media
         };
 
         await this.storage.saveReport(localReport);
@@ -98,7 +100,8 @@ export class ReportService {
      */
     async submitReport(clientId: string): Promise<Report | null> {
         const localReport = await this.storage.getReport(clientId);
-        if (!localReport) return null;
+        if (!localReport || this.submitting.has(clientId)) return null;
+        this.submitting.add(clientId);
 
         // Update status to pending
         await this.storage.updateReportStatus(clientId, 'pending_upload');
@@ -106,22 +109,23 @@ export class ReportService {
 
         try {
             // Submit report to server
-            const response = await this.http.post<Report>(`${environment.apiUrl}/reports`, {
+            const response = await firstValueFrom(this.http.post<any>(`${environment.apiUrl}/reports`, {
                 client_id: localReport.clientId,
                 category: localReport.category,
                 subcategory: localReport.subcategory,
+                title: localReport.title,
                 description: localReport.description,
+                address: localReport.address,
                 latitude: localReport.latitude,
                 longitude: localReport.longitude,
                 location_accuracy: localReport.locationAccuracy,
                 captured_at: localReport.capturedAt.toISOString()
-            }).toPromise();
-
-            if (!response) throw new Error('No response from server');
+            }));
+            await this.storage.setServerId(clientId, response.id);
 
             // Upload media
             const media = await this.storage.getMediaForReport(clientId);
-            for (const m of media) {
+            for (const m of media.filter(item => item.uploadStatus !== 'uploaded')) {
                 await this.uploadMedia(response.id, m);
             }
 
@@ -129,11 +133,15 @@ export class ReportService {
             await this.storage.updateReportStatus(clientId, 'synced');
             this.updateLocalReportStatus(clientId, 'synced');
 
-            return response;
+            return this.transformReport(response);
         } catch (error: any) {
-            await this.storage.updateReportStatus(clientId, 'draft', error.message);
-            this.updateLocalReportStatus(clientId, 'draft');
+            // Keep retrying in the background unless the server rejected the content
+            const status = isRetryable(error) ? 'pending_upload' : 'draft';
+            await this.storage.updateReportStatus(clientId, status, errorMessage(error, 'Upload failed'));
+            this.updateLocalReportStatus(clientId, status);
             throw error;
+        } finally {
+            this.submitting.delete(clientId);
         }
     }
 
@@ -144,7 +152,7 @@ export class ReportService {
         if (!media.blob) return;
 
         // Get upload URL
-        const uploadInfo = await this.http.post<{
+        const uploadInfo = await firstValueFrom(this.http.post<{
             media_id: string;
             upload_url: string;
             expires_in: number;
@@ -155,30 +163,26 @@ export class ReportService {
                 mime_type: media.mimeType,
                 file_size: media.fileSize.toString()
             }
-        }).toPromise();
-
-        if (!uploadInfo) throw new Error('Failed to get upload URL');
+        }));
 
         // Upload to S3
-        await fetch(uploadInfo.upload_url, {
+        const stored = await fetch(uploadInfo.upload_url, {
             method: 'PUT',
             body: media.blob,
             headers: {
                 'Content-Type': media.mimeType
             }
         });
+        if (!stored.ok) throw new Error(`Media upload failed (${stored.status})`);
 
         // Confirm upload
-        await this.http.post(`${environment.apiUrl}/reports/${reportId}/media/${uploadInfo.media_id}/confirm`, null, {
+        await firstValueFrom(this.http.post(`${environment.apiUrl}/reports/${reportId}/media/${uploadInfo.media_id}/confirm`, null, {
             params: {
-                media_type: media.mediaType,
-                mime_type: media.mimeType,
-                file_size: media.fileSize.toString(),
                 ...(media.width && { width: media.width.toString() }),
                 ...(media.height && { height: media.height.toString() }),
                 ...(media.duration && { duration: media.duration.toString() })
             }
-        }).toPromise();
+        }));
 
         // Update local media status
         await this.storage.updateMediaStatus(media.id, 'uploaded');
@@ -230,7 +234,18 @@ export class ReportService {
             filters.statuses.forEach(s => params = params.append('statuses', s));
         }
 
-        return this.http.get<ReportMapItem[]>(`${environment.apiUrl}/reports/map`, { params });
+        return this.http.get<any[]>(`${environment.apiUrl}/reports/map`, { params }).pipe(
+            map(items => items.map(item => ({
+                id: item.id,
+                category: item.category,
+                status: item.status,
+                latitude: item.latitude,
+                longitude: item.longitude,
+                totalScore: item.total_score,
+                confirmationCount: item.confirmation_count,
+                createdAt: new Date(item.created_at)
+            })))
+        );
     }
 
     /**
@@ -253,16 +268,29 @@ export class ReportService {
     /**
      * Update a report.
      */
-    updateReport(id: string, data: { description?: string; subcategory?: string }): Observable<Report> {
+    updateReport(id: string, data: { title?: string; description?: string; subcategory?: string }): Observable<Report> {
         return this.http.patch<Report>(`${environment.apiUrl}/reports/${id}`, data)
             .pipe(map(report => this.transformReport(report)));
     }
 
     /**
-     * Get score breakdown for a report.
+     * List every report for staff, newest first.
      */
-    getScoreBreakdown(id: string): Observable<ReportScoreBreakdown> {
-        return this.http.get<ReportScoreBreakdown>(`${environment.apiUrl}/reports/${id}/score`);
+    getAdminReports(page: number, status?: string, category?: string): Observable<PaginatedResponse<Report>> {
+        const params: Record<string, string> = { page: page.toString() };
+        if (status) params['status'] = status;
+        if (category) params['category'] = category;
+
+        return this.http.get<any>(`${environment.apiUrl}/admin/reports`, { params })
+            .pipe(map(response => this.transformReportResponse(response)));
+    }
+
+    /**
+     * Move a report to a new status (staff only).
+     */
+    setStatus(id: string, status: ReportStatus, notes?: string): Observable<Report> {
+        return this.http.patch<any>(`${environment.apiUrl}/admin/reports/${id}/status`, { status, notes })
+            .pipe(map(report => this.transformReport(report)));
     }
 
     /**
@@ -283,9 +311,12 @@ export class ReportService {
         );
     }
 
-    private transformReportResponse(response: PaginatedResponse<any>): PaginatedResponse<Report> {
+    private transformReportResponse(response: any): PaginatedResponse<Report> {
         return {
-            ...response,
+            total: response.total,
+            page: response.page,
+            pageSize: response.page_size,
+            totalPages: response.total_pages,
             items: response.items.map((item: any) => this.transformReport(item))
         };
     }
@@ -296,6 +327,7 @@ export class ReportService {
             clientId: data.client_id,
             category: data.category,
             subcategory: data.subcategory,
+            title: data.title,
             description: data.description,
             latitude: data.latitude,
             longitude: data.longitude,
@@ -310,8 +342,25 @@ export class ReportService {
             submittedAt: data.submitted_at ? new Date(data.submitted_at) : undefined,
             createdAt: new Date(data.created_at),
             updatedAt: new Date(data.updated_at),
-            media: data.media || [],
-            statusHistory: data.status_history || [],
+            media: (data.media || []).map((m: any) => ({
+                id: m.id,
+                mediaType: m.media_type,
+                mimeType: m.mime_type,
+                fileSize: m.file_size,
+                width: m.width,
+                height: m.height,
+                duration: m.duration,
+                storageUrl: m.storage_url,
+                uploadStatus: m.upload_status
+            })),
+            statusHistory: (data.status_history || []).map((e: any) => ({
+                id: e.id,
+                previousStatus: e.previous_status,
+                newStatus: e.new_status,
+                changeSource: e.change_source,
+                notes: e.notes,
+                createdAt: new Date(e.created_at)
+            })),
             reporterTrustScore: data.reporter_trust_score,
             isOwnReport: data.is_own_report
         };

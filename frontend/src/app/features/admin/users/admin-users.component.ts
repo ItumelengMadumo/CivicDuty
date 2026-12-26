@@ -4,7 +4,9 @@ import { RouterModule } from '@angular/router';
 import { HttpClient } from '@angular/common/http';
 import { FormsModule } from '@angular/forms';
 
-import { environment } from '../../../../environments/environment';
+import { environment } from '@env/environment';
+import { AuthService, toUser } from '../../../core/services/auth.service';
+import { errorMessage } from '../../../core/api-error';
 import { User } from '../../../core/models';
 import { LoadingSpinnerComponent } from '../../../shared/components';
 import { ToastService } from '../../../core/services/toast.service';
@@ -45,23 +47,27 @@ import { ToastService } from '../../../core/services/toast.service';
                 {{ getInitials(user) }}
               </div>
               <div class="user-info">
-                <h3>{{ user.displayName || 'Anonymous' }}</h3>
+                <h3>{{ user.displayName || (user.isAnonymous ? 'Anonymous' : 'No name') }}</h3>
                 <p>{{ user.email || 'No email' }}</p>
                 <div class="user-meta">
                   <span class="badge" [class.anon]="user.isAnonymous">
                     {{ user.isAnonymous ? 'Anonymous' : 'Registered' }}
                   </span>
                   <span class="badge role">{{ user.role }}</span>
-                  <span>Trust: {{ user.trustScore?.toFixed(1) || '1.0' }}</span>
+                  <span>Trust: {{ user.trustScore.toFixed(0) }}</span>
                 </div>
               </div>
               <div class="user-actions">
+                @if (!user.isAnonymous && user.id !== ownId()) {
                 <select (change)="updateRole(user.id, $event)">
                   <option value="user" [selected]="user.role === 'user'">User</option>
                   <option value="moderator" [selected]="user.role === 'moderator'">Moderator</option>
                   <option value="admin" [selected]="user.role === 'admin'">Admin</option>
                 </select>
-                @if (!user.isBanned) {
+                }
+                @if (user.role === 'admin') {
+                  <!-- Admins cannot be banned -->
+                } @else if (user.status !== 'banned') {
                   <button class="btn btn-sm btn-danger" (click)="banUser(user.id)">Ban</button>
                 } @else {
                   <button class="btn btn-sm btn-success" (click)="unbanUser(user.id)">Unban</button>
@@ -247,6 +253,7 @@ export class AdminUsersComponent implements OnInit {
     private http = inject(HttpClient);
     private toastService = inject(ToastService);
 
+    ownId = inject(AuthService).userId;
     users = signal<User[]>([]);
     isLoading = signal(true);
     currentPage = signal(1);
@@ -261,17 +268,17 @@ export class AdminUsersComponent implements OnInit {
         this.isLoading.set(true);
 
         try {
-            const params: any = { page: this.currentPage(), limit: 20 };
+            const params: any = { page: this.currentPage(), page_size: 20 };
             if (this.searchQuery) params.search = this.searchQuery;
 
-            const response = await this.http.get<{ items: User[]; total: number; pages: number }>(
+            const response = await this.http.get<any>(
                 `${environment.apiUrl}/admin/users`,
                 { params }
             ).toPromise();
 
             if (response) {
-                this.users.set(response.items);
-                this.totalPages.set(response.pages);
+                this.users.set(response.items.map(toUser));
+                this.totalPages.set(response.total_pages);
             }
         } catch (error) {
             console.error('Failed to load users:', error);
@@ -305,29 +312,30 @@ export class AdminUsersComponent implements OnInit {
             this.toastService.success('Role updated');
             this.loadUsers();
         } catch (error) {
-            this.toastService.error('Failed to update role');
+            this.toastService.error(errorMessage(error, 'Failed to update role'));
         }
     }
 
     async banUser(userId: string): Promise<void> {
-        if (!confirm('Ban this user?')) return;
+        const reason = prompt('Why is this user being banned?');
+        if (!reason) return;
 
         try {
-            await this.http.post(`${environment.apiUrl}/admin/users/${userId}/ban`, {}).toPromise();
+            await this.http.post(`${environment.apiUrl}/admin/users/${userId}/moderate`, { action: 'ban', reason }).toPromise();
             this.toastService.success('User banned');
             this.loadUsers();
         } catch (error) {
-            this.toastService.error('Failed to ban user');
+            this.toastService.error(errorMessage(error, 'Failed to ban user'));
         }
     }
 
     async unbanUser(userId: string): Promise<void> {
         try {
-            await this.http.post(`${environment.apiUrl}/admin/users/${userId}/unban`, {}).toPromise();
+            await this.http.post(`${environment.apiUrl}/admin/users/${userId}/moderate`, { action: 'restore', reason: 'Unbanned' }).toPromise();
             this.toastService.success('User unbanned');
             this.loadUsers();
         } catch (error) {
-            this.toastService.error('Failed to unban user');
+            this.toastService.error(errorMessage(error, 'Failed to unban user'));
         }
     }
 

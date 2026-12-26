@@ -40,10 +40,13 @@ async def create_report(
     user_service = UserService(db)
     
     user_id = uuid.UUID(token_data.subject)
-    report = await service.create(request, user_id)
+    try:
+        report, created = await service.create(request, user_id)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     
-    # Update user stats
-    await user_service.increment_stats(user_id, reports_submitted=1)
+    if created:
+        await user_service.increment_stats(user_id, reports_submitted=1)
     
     reporter = await user_service.get_by_id(user_id)
     return service._to_response(report, reporter, user_id)
@@ -172,7 +175,7 @@ async def get_report(
     service = ReportService(db)
     user_service = UserService(db)
     
-    report = await service.get_by_id(report_id, include_media=True, include_history=True)
+    report = await service.get_by_id(report_id)
     
     if not report:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report not found")
@@ -263,18 +266,17 @@ async def get_media_upload_url(
         )
     
     # Check media count limit
-    if len(report.media) >= settings.MAX_MEDIA_PER_REPORT:
+    if len(service._uploaded_media(report)) >= settings.MAX_MEDIA_PER_REPORT:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Maximum {settings.MAX_MEDIA_PER_REPORT} media files per report"
         )
     
     # Generate upload URL
-    media_id = uuid.uuid4()
-    upload_url, key = media_service.generate_upload_url(media_id, mime_type)
+    media, upload_url = await service.start_media_upload(report, media_type, mime_type, file_size)
     
     return MediaUploadUrlResponse(
-        media_id=media_id,
+        media_id=media.id,
         upload_url=upload_url,
         expires_in=3600,
         max_size=settings.MAX_IMAGE_SIZE_MB * 1024 * 1024 if media_type == "photo" else settings.MAX_VIDEO_SIZE_MB * 1024 * 1024
@@ -285,9 +287,6 @@ async def get_media_upload_url(
 async def confirm_media_upload(
     report_id: uuid.UUID,
     media_id: uuid.UUID,
-    media_type: str = Query(..., pattern="^(photo|video)$"),
-    mime_type: str = Query(...),
-    file_size: int = Query(...),
     width: Optional[int] = Query(None),
     height: Optional[int] = Query(None),
     duration: Optional[int] = Query(None),
@@ -295,8 +294,6 @@ async def confirm_media_upload(
     db: AsyncSession = Depends(get_db)
 ):
     """Confirm that media has been uploaded to storage."""
-    from datetime import datetime
-    
     service = ReportService(db)
     user_id = uuid.UUID(token_data.subject)
     
@@ -308,20 +305,25 @@ async def confirm_media_upload(
     if report.reporter_id != user_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized")
     
-    # Generate storage key
-    _, key = media_service.generate_upload_url(media_id, mime_type)
+    media = next((m for m in report.media if m.id == media_id), None)
+    if not media:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Upload not found")
     
-    # Add media record
-    media = await service.add_media(
-        report_id=report_id,
-        storage_key=key,
-        media_type=media_type,
-        mime_type=mime_type,
-        file_size=file_size,
+    # Trust storage, not the client, about whether the file arrived and how big it is
+    stored_size = await media_service.get_uploaded_size(media.storage_key)
+    if stored_size is None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="File has not been uploaded")
+    if not media_service.validate_file_size(stored_size, media.media_type):
+        await media_service.delete_media(media.storage_key)
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="File too large")
+    
+    media = await service.complete_media_upload(
+        report,
+        media,
+        file_size=stored_size,
         width=width,
         height=height,
-        duration=duration,
-        captured_at=datetime.utcnow()
+        duration=duration
     )
     
     return {"message": "Media confirmed", "media_id": str(media.id)}

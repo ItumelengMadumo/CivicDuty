@@ -1,22 +1,29 @@
-import { Component, OnInit, inject, signal, computed, ViewChild, ElementRef } from '@angular/core';
+import { Component, OnDestroy, OnInit, inject, signal, computed } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { Router, RouterModule } from '@angular/router';
-import { FormBuilder, FormGroup, ReactiveFormsModule, Validators } from '@angular/forms';
+import { FormBuilder, FormGroup, FormsModule, ReactiveFormsModule, Validators } from '@angular/forms';
 
 import { ReportService } from '../../../core/services/report.service';
 import { LocationService, Position } from '../../../core/services/location.service';
-import { MediaService, MediaFile } from '../../../core/services/media.service';
+import { MediaService } from '../../../core/services/media.service';
 import { ToastService } from '../../../core/services/toast.service';
-import { StorageService } from '../../../core/services/storage.service';
-import { ReportCategory, CATEGORY_META, LocalReport } from '../../../core/models';
+import { ReportCategory, CATEGORY_META, LocalMedia } from '../../../core/models';
+import { errorMessage, isRetryable } from '../../../core/api-error';
+import { environment } from '@env/environment';
 import { LoadingSpinnerComponent, CategoryBadgeComponent } from '../../../shared/components';
+
+interface MediaFile {
+    name: string;
+    media: LocalMedia;
+    previewUrl: string | null;
+}
 
 type CreateStep = 'location' | 'category' | 'details' | 'media' | 'review';
 
 @Component({
     selector: 'app-report-create',
     standalone: true,
-    imports: [CommonModule, RouterModule, ReactiveFormsModule, LoadingSpinnerComponent, CategoryBadgeComponent],
+    imports: [CommonModule, RouterModule, FormsModule, ReactiveFormsModule, LoadingSpinnerComponent, CategoryBadgeComponent],
     template: `
     <div class="create-container">
       <!-- Header -->
@@ -37,7 +44,7 @@ type CreateStep = 'location' | 'category' | 'details' | 'media' | 'review';
         @if (currentStep() === 'location') {
           <div class="step location-step">
             <h2>📍 Where is the issue?</h2>
-            <p class="step-description">We'll use your current location or you can adjust it on the map.</p>
+            <p class="step-description">We'll use your current location. You can add a landmark later.</p>
             
             <div class="location-card">
               @if (position()) {
@@ -166,22 +173,17 @@ type CreateStep = 'location' | 'category' | 'details' | 'media' | 'review';
 
             @if (mediaFiles().length > 0) {
               <div class="media-grid">
-                @for (file of mediaFiles(); track file.id) {
+                @for (file of mediaFiles(); track file.media.id) {
                   <div class="media-item">
-                    @if (file.type === 'image') {
-                      <img [src]="file.thumbnailUrl || file.url" [alt]="file.name" />
+                    @if (file.previewUrl) {
+                      <img [src]="file.previewUrl" [alt]="file.name" />
                     } @else {
                       <div class="video-placeholder">
                         <span>🎬</span>
-                        <span class="video-duration">{{ file.duration }}s</span>
+                        <span class="video-duration">{{ file.media.duration }}s</span>
                       </div>
                     }
-                    <button class="media-remove" (click)="removeMedia(file.id)">×</button>
-                    @if (file.isProcessing) {
-                      <div class="media-processing">
-                        <app-loading-spinner size="sm" />
-                      </div>
-                    }
+                    <button class="media-remove" (click)="removeMedia(file.media.id)">×</button>
                   </div>
                 }
               </div>
@@ -268,8 +270,7 @@ type CreateStep = 'location' | 'category' | 'details' | 'media' | 'review';
   `,
     styles: [`
     .create-container {
-      min-height: 100vh;
-      min-height: 100dvh;
+      min-height: calc(100dvh - var(--nav-height));
       display: flex;
       flex-direction: column;
       background: var(--background);
@@ -649,13 +650,12 @@ type CreateStep = 'location' | 'category' | 'details' | 'media' | 'review';
     }
   `]
 })
-export class ReportCreateComponent implements OnInit {
+export class ReportCreateComponent implements OnInit, OnDestroy {
     private router = inject(Router);
     private reportService = inject(ReportService);
     locationService = inject(LocationService);
     private mediaService = inject(MediaService);
     private toastService = inject(ToastService);
-    private storageService = inject(StorageService);
     private fb = inject(FormBuilder);
 
     private steps: CreateStep[] = ['location', 'category', 'details', 'media', 'review'];
@@ -721,10 +721,21 @@ export class ReportCreateComponent implements OnInit {
             }
 
             try {
-                const mediaFile = await this.mediaService.processMedia(file);
-                this.mediaFiles.update(files => [...files, mediaFile]);
-            } catch (error: any) {
-                this.toastService.error(error.message || 'Failed to process file');
+                const type = file.type.startsWith('video/') ? 'video' : 'photo';
+                if (type === 'video' && !this.mediaService.isValidVideoType(file)) {
+                    this.toastService.error('Videos must be MP4, WebM or MOV');
+                    continue;
+                }
+                const media = await this.mediaService.processMedia(file, type);
+                const maxMB = type === 'photo' ? environment.maxImageSizeMB : environment.maxVideoSizeMB;
+                if (media.fileSize > maxMB * 1024 * 1024) {
+                    this.toastService.error(`${file.name} is larger than ${maxMB} MB`);
+                    continue;
+                }
+                const previewUrl = media.thumbnailBlob ? URL.createObjectURL(media.thumbnailBlob) : null;
+                this.mediaFiles.update(files => [...files, { name: file.name, media, previewUrl }]);
+            } catch {
+                this.toastService.error(`Could not read ${file.name}`);
             }
         }
 
@@ -742,7 +753,11 @@ export class ReportCreateComponent implements OnInit {
     }
 
     removeMedia(id: string): void {
-        this.mediaFiles.update(files => files.filter(f => f.id !== id));
+        this.mediaFiles.update(files => files.filter(f => f.media.id !== id));
+    }
+
+    ngOnDestroy(): void {
+        this.mediaFiles().forEach(f => f.previewUrl && URL.revokeObjectURL(f.previewUrl));
     }
 
     canProceed(): boolean {
@@ -791,29 +806,29 @@ export class ReportCreateComponent implements OnInit {
             const pos = this.position()!;
             const formValue = this.detailsForm.value;
 
-            const report: Partial<LocalReport> = {
-                clientId: crypto.randomUUID(),
+            // Saved on the device first, so nothing is lost if the upload fails
+            const saved = await this.reportService.createReport({
+                category: this.selectedCategory()!,
                 title: formValue.title,
                 description: formValue.description,
-                category: this.selectedCategory()!,
+                address: formValue.address || undefined,
                 latitude: pos.latitude,
                 longitude: pos.longitude,
-                address: formValue.address || undefined,
-                status: this.saveAsDraft ? 'draft' : 'pending',
-                mediaCount: this.mediaFiles().length,
-                createdAt: new Date().toISOString()
-            };
-
-            // Save to local storage
-            const saved = await this.reportService.createReport(report as LocalReport, this.mediaFiles());
+                locationAccuracy: pos.accuracy,
+                media: this.mediaFiles().map(f => f.media)
+            });
 
             if (!this.saveAsDraft) {
                 // Try to submit immediately
                 try {
                     await this.reportService.submitReport(saved.clientId);
                     this.toastService.success('Report submitted successfully!');
-                } catch {
-                    this.toastService.info('Report saved. Will sync when online.');
+                } catch (error) {
+                    if (isRetryable(error)) {
+                        this.toastService.info('Report saved. It will upload when the connection is back.');
+                    } else {
+                        this.toastService.error(`Saved as a draft: ${errorMessage(error, 'the server rejected it')}`);
+                    }
                 }
             } else {
                 this.toastService.success('Draft saved!');

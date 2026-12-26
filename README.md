@@ -4,113 +4,65 @@
 
 ## 🌟 Features
 
-### For Citizens
-- **📝 Report Issues** - Document civic problems with photos, videos, and precise GPS location
-- **📍 Location-Based** - Automatic GPS capture with manual adjustment support
-- **📷 Media Evidence** - Attach up to 5 photos/videos per report with automatic compression
-- **🌐 Offline-First** - Create reports offline, sync when connected
-- **✅ Community Validation** - Confirm or flag reports to build credibility
-- **📊 Trust System** - Build reputation through accurate reporting and validations
+### For residents
+- Report an issue with photos or video, GPS location and a landmark
+- Reports are saved on the device first and upload when there is a connection
+- Follow progress, including notes from staff
+- Confirm other people's reports, or flag them as inaccurate, duplicate or abusive
 
-### For Administrators
-- **📋 Report Moderation** - Review, verify, or reject reports
-- **👥 User Management** - Manage users, roles, and bans
-- **📤 Data Export** - Export verified data in CSV, JSON, or GeoJSON formats
-- **📈 Analytics Dashboard** - Track community engagement and issue trends
+### For staff
+- See every report, filter by status and category, and move it from submitted to resolved with a note
+- Dashboard of open and resolved reports
+- Export reports as PDF, CSV or JSON
+- Manage users: roles, bans and search (admins only)
 
-### Technical Features
-- **🔐 Anonymous + Identified Auth** - Start anonymously, upgrade to verified account
-- **📱 Progressive Web App** - Install on any device, works offline
-- **🗺️ Interactive Map** - Leaflet-based visualization of all reports
-- **⚡ Real-time Sync** - Background sync when connectivity is restored
-- **🔒 Privacy-First** - Device fingerprinting without tracking
+### Not built yet
+- Verification codes are created but never sent by email or SMS
+- Password reset, rate limiting and push notifications
+- Separate data per estate: everyone on one installation shares the same reports
 
 ## 🏗️ Architecture
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                        Frontend (Angular 17)                     │
-│  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐              │
-│  │   Map View   │  │Report Form  │  │   Profile   │              │
-│  └─────────────┘  └─────────────┘  └─────────────┘              │
-│  ┌─────────────────────────────────────────────────┐            │
-│  │              Service Workers (PWA)              │            │
-│  │  ┌─────────┐  ┌─────────┐  ┌─────────────────┐ │            │
-│  │  │ Caching │  │  Sync   │  │ Background Push │ │            │
-│  │  └─────────┘  └─────────┘  └─────────────────┘ │            │
-│  └─────────────────────────────────────────────────┘            │
-│  ┌─────────────────────────────────────────────────┐            │
-│  │              IndexedDB (Local Storage)          │            │
-│  └─────────────────────────────────────────────────┘            │
-└─────────────────────────────────────────────────────────────────┘
-                              │
-                              ▼
-┌─────────────────────────────────────────────────────────────────┐
-│                     Backend (FastAPI)                            │
-│  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐              │
-│  │  REST API   │  │   Auth      │  │  Validation │              │
-│  └─────────────┘  └─────────────┘  └─────────────┘              │
-│  ┌─────────────────────────────────────────────────┐            │
-│  │              Async SQLAlchemy                   │            │
-│  └─────────────────────────────────────────────────┘            │
-└─────────────────────────────────────────────────────────────────┘
-         │              │                    │
-         ▼              ▼                    ▼
-┌─────────────┐  ┌─────────────┐  ┌─────────────────────┐
-│ PostgreSQL  │  │    Redis    │  │  S3/MinIO Storage   │
-└─────────────┘  └─────────────┘  └─────────────────────┘
-```
+- `frontend/`: Angular 17 progressive web app. Drafts and unsent reports live in IndexedDB.
+- `backend/`: FastAPI with async SQLAlchemy and Alembic migrations.
+- PostgreSQL for data, and any S3-compatible store for media. Browsers upload straight to it with signed links.
 
 ## 🚀 Quick Start
 
 ### Prerequisites
 - Docker & Docker Compose
 - Node.js 20+ (for development)
-- Python 3.11+ (for development)
+- Python 3.11 (for development)
 
 ### Using Docker (Recommended)
 
 ```bash
-# Clone the repository
-git clone https://github.com/your-org/civicduty.git
-cd civicduty
+cp .env.example .env    # then set SECRET_KEY
+docker compose up -d
 
-# Copy environment variables
-cp .env.example .env
-
-# Start all services
-docker-compose up -d
-
-# Access the application
-# Frontend: http://localhost
-# Backend API: http://localhost:8000
-# MinIO Console: http://localhost:9001
+# Create the first admin account (asks for a password)
+docker compose exec backend python -m app.cli create-admin you@example.com
 ```
+
+The app is at http://localhost, the API docs at http://localhost:8000/api/v1/docs and the MinIO console at http://localhost:9001.
 
 ### Manual Development Setup
 
 #### Backend
 ```bash
 cd backend
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements-dev.txt
 
-# Create virtual environment
-python -m venv venv
-source venv/bin/activate  # On Windows: venv\Scripts\activate
+# Settings come from the environment or a .env file. See app/core/config.py
+export POSTGRES_SERVER=localhost POSTGRES_USER=civicduty POSTGRES_PASSWORD=civicduty_password
+export SECRET_KEY=any-fixed-value
 
-# Install dependencies
-pip install -r requirements.txt
-
-# Set environment variables
-export DATABASE_URL=postgresql+asyncpg://user:pass@localhost:5432/civicduty
-export REDIS_URL=redis://localhost:6379
-export SECRET_KEY=your-secret-key
-
-# Run migrations
 alembic upgrade head
-
-# Start development server
 uvicorn app.main:app --reload
 ```
+
+After changing a model, run `alembic revision --autogenerate -m "what changed"`.
 
 #### Frontend
 ```bash
@@ -120,10 +72,10 @@ cd frontend
 npm install
 
 # Start development server
-ng serve
+npm start
 
 # Build for production
-ng build --configuration production
+npm run build
 ```
 
 ## 📱 PWA Installation
@@ -134,108 +86,11 @@ CivicDuty is a Progressive Web App that can be installed on any device:
 2. **Android**: Tap "Add to Home Screen" in the browser menu
 3. **iOS**: Tap Share → "Add to Home Screen"
 
-## 📊 Report Categories
-
-| Category | Icon | Description |
-|----------|------|-------------|
-| Infrastructure | 🏗️ | Roads, bridges, public buildings |
-| Utilities | ⚡ | Water, electricity, gas issues |
-| Safety | 🚨 | Hazards, accidents, emergencies |
-| Sanitation | 🗑️ | Waste, sewage, cleanliness |
-| Environment | 🌳 | Parks, pollution, wildlife |
-| Transportation | 🚌 | Public transit, traffic |
-| Other | 📌 | Miscellaneous civic issues |
-
-## 🔒 Security
-
-- JWT-based authentication with refresh tokens
-- Device fingerprinting for anonymous users
-- Rate limiting on all endpoints
-- Input validation and sanitization
-- CORS protection
-- SQL injection prevention via SQLAlchemy
-- XSS protection via Angular sanitization
-
-## 📈 Trust & Validation System
-
-Reports gain credibility through community validation:
-
-```
-Score = Σ(ValidationType × ValidatorTrust × ProximityBonus × MediaBonus)
-
-Where:
-- Confirmation = +1, Flag = -1, Spam = -2
-- ProximityBonus = +0.5 if validator within 100m
-- MediaBonus = +0.25 if validator adds media
-```
-
-**Scoring Thresholds:**
-- Score ≥ 3.0 → Auto-verified
-- Score ≤ -2.0 → Auto-rejected
-- Otherwise → Manual review
-
 ## 🧪 Testing
 
+The backend tests need PostgreSQL with an empty database named `civicduty_test`. S3 is simulated.
+
 ```bash
-# Backend tests
-cd backend
-pytest --cov=app tests/
-
-# Frontend tests
-cd frontend
-ng test
-ng e2e
+cd backend && pytest
+cd frontend && npm run build    # type-checks every screen
 ```
-
-## 📦 Project Structure
-
-```
-civicduty/
-├── backend/
-│   ├── app/
-│   │   ├── api/v1/endpoints/    # API routes
-│   │   ├── core/                # Config, security
-│   │   ├── db/                  # Database setup
-│   │   ├── models/              # SQLAlchemy models
-│   │   ├── schemas/             # Pydantic schemas
-│   │   ├── services/            # Business logic
-│   │   └── main.py              # FastAPI app
-│   ├── tests/
-│   ├── Dockerfile
-│   └── requirements.txt
-├── frontend/
-│   ├── src/
-│   │   ├── app/
-│   │   │   ├── core/            # Services, guards, models
-│   │   │   ├── features/        # Page components
-│   │   │   └── shared/          # Reusable components
-│   │   ├── environments/
-│   │   └── styles.scss
-│   ├── Dockerfile
-│   └── package.json
-├── docker-compose.yml
-└── README.md
-```
-
-## 🤝 Contributing
-
-1. Fork the repository
-2. Create a feature branch (`git checkout -b feature/amazing-feature`)
-3. Commit your changes (`git commit -m 'Add amazing feature'`)
-4. Push to the branch (`git push origin feature/amazing-feature`)
-5. Open a Pull Request
-
-## 📄 License
-
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
-
-## 🙏 Acknowledgments
-
-- OpenStreetMap for map tiles
-- The Angular and FastAPI communities
-- All contributors and testers
-
----
-
-**Made with ❤️ for civic engagement**
-community-powered civic reporting system that enables residents to document, verify, and surface real-world issues in their living environments in a way that is safe, evidence-based, and resistant to abus

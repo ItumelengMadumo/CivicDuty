@@ -9,6 +9,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 import enum
 
+from app.core.time import utcnow
 from app.db.base import Base
 
 
@@ -65,12 +66,13 @@ class Report(Base):
     reporter: Mapped["User"] = relationship("User", back_populates="reports")
     
     # Category and description
+    title: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     category: Mapped[ReportCategory] = mapped_column(
         SQLEnum(ReportCategory),
         index=True
     )
     subcategory: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
-    description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)  # Optional, short
+    description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     
     # Location
     latitude: Mapped[float] = mapped_column(Float, index=True)
@@ -97,13 +99,13 @@ class Report(Base):
     flag_count: Mapped[int] = mapped_column(Integer, default=0)
     
     # Timestamps
-    captured_at: Mapped[datetime] = mapped_column(DateTime)  # When evidence was captured
-    submitted_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    captured_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))  # When evidence was captured
+    submitted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
     
     # Moderation
-    moderated_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    moderated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     moderator_notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     
     # Duplicate tracking
@@ -114,9 +116,15 @@ class Report(Base):
     )
     
     # Relationships
-    media: Mapped[List["ReportMedia"]] = relationship("ReportMedia", back_populates="report", cascade="all, delete-orphan")
+    media: Mapped[List["ReportMedia"]] = relationship(
+        "ReportMedia", back_populates="report", cascade="all, delete-orphan",
+        lazy="selectin", order_by="ReportMedia.created_at"
+    )
     validations: Mapped[List["Validation"]] = relationship("Validation", back_populates="report", cascade="all, delete-orphan")
-    status_history: Mapped[List["ReportStatusEvent"]] = relationship("ReportStatusEvent", back_populates="report", cascade="all, delete-orphan")
+    status_history: Mapped[List["ReportStatusEvent"]] = relationship(
+        "ReportStatusEvent", back_populates="report", cascade="all, delete-orphan",
+        lazy="selectin", order_by="ReportStatusEvent.created_at"
+    )
     
     @property
     def is_eligible_for_escalation(self) -> bool:
@@ -159,15 +167,15 @@ class ReportMedia(Base):
     duration: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)  # seconds for video
     
     # EXIF/Metadata
-    captured_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    captured_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     device_make: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     device_model: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     
     # Upload tracking
     upload_status: Mapped[str] = mapped_column(String(20), default="pending")
-    uploaded_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    uploaded_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class ReportStatusEvent(Base):
@@ -197,9 +205,10 @@ class ReportStatusEvent(Base):
     change_source: Mapped[str] = mapped_column(String(50))  # user, system, moderator, authority
     
     notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    metadata: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
+    # "metadata" is reserved on declarative classes, so only the column uses that name
+    event_metadata: Mapped[Optional[dict]] = mapped_column("metadata", JSONB, nullable=True)
     
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class Category(Base):
@@ -229,8 +238,8 @@ class Category(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     sort_order: Mapped[int] = mapped_column(Integer, default=0)
     
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 
 # Import to avoid circular imports

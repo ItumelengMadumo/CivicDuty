@@ -3,13 +3,14 @@ import { CommonModule } from '@angular/common';
 import { RouterModule } from '@angular/router';
 import { HttpClient } from '@angular/common/http';
 
-import { environment } from '../../../../environments/environment';
+import { environment } from '@env/environment';
+import { AuthService } from '../../../core/services/auth.service';
 import { LoadingSpinnerComponent } from '../../../shared/components';
 
 interface DashboardStats {
     totalReports: number;
-    pendingReports: number;
-    verifiedReports: number;
+    openReports: number;
+    resolvedReports: number;
     totalUsers: number;
     reportsToday: number;
     validationsToday: number;
@@ -40,15 +41,15 @@ interface DashboardStats {
           <div class="stat-card warning">
             <span class="stat-icon">⏳</span>
             <div class="stat-content">
-              <span class="stat-value">{{ stats().pendingReports }}</span>
-              <span class="stat-label">Pending Review</span>
+              <span class="stat-value">{{ stats().openReports }}</span>
+              <span class="stat-label">Open</span>
             </div>
           </div>
           <div class="stat-card success">
             <span class="stat-icon">✓</span>
             <div class="stat-content">
-              <span class="stat-value">{{ stats().verifiedReports }}</span>
-              <span class="stat-label">Verified</span>
+              <span class="stat-value">{{ stats().resolvedReports }}</span>
+              <span class="stat-label">Resolved</span>
             </div>
           </div>
           <div class="stat-card">
@@ -62,7 +63,7 @@ interface DashboardStats {
 
         <!-- Today's Activity -->
         <div class="section">
-          <h2>Today's Activity</h2>
+          <h2>Last 24 Hours</h2>
           <div class="activity-grid">
             <div class="activity-item">
               <span class="activity-value">{{ stats().reportsToday }}</span>
@@ -82,14 +83,16 @@ interface DashboardStats {
             <a routerLink="/admin/reports" class="action-card">
               <span class="action-icon">📋</span>
               <span class="action-label">Review Reports</span>
-              @if (stats().pendingReports > 0) {
-                <span class="action-badge">{{ stats().pendingReports }}</span>
+              @if (stats().openReports > 0) {
+                <span class="action-badge">{{ stats().openReports }}</span>
               }
             </a>
-            <a routerLink="/admin/users" class="action-card">
-              <span class="action-icon">👥</span>
-              <span class="action-label">Manage Users</span>
-            </a>
+            @if (isAdmin()) {
+              <a routerLink="/admin/users" class="action-card">
+                <span class="action-icon">👥</span>
+                <span class="action-label">Manage Users</span>
+              </a>
+            }
             <a routerLink="/admin/exports" class="action-card">
               <span class="action-icon">📤</span>
               <span class="action-label">Export Data</span>
@@ -249,12 +252,13 @@ interface DashboardStats {
 })
 export class AdminDashboardComponent implements OnInit {
     private http = inject(HttpClient);
+    isAdmin = inject(AuthService).isAdmin;
 
     isLoading = signal(true);
     stats = signal<DashboardStats>({
         totalReports: 0,
-        pendingReports: 0,
-        verifiedReports: 0,
+        openReports: 0,
+        resolvedReports: 0,
         totalUsers: 0,
         reportsToday: 0,
         validationsToday: 0
@@ -266,12 +270,19 @@ export class AdminDashboardComponent implements OnInit {
 
     async loadStats(): Promise<void> {
         try {
-            const stats = await this.http.get<DashboardStats>(
+            const stats = await this.http.get<any>(
                 `${environment.apiUrl}/admin/stats`
             ).toPromise();
 
             if (stats) {
-                this.stats.set(stats);
+                this.stats.set({
+                    totalReports: stats.total_reports,
+                    openReports: stats.open_reports,
+                    resolvedReports: stats.resolved,
+                    totalUsers: stats.total_users,
+                    reportsToday: stats.reports_today,
+                    validationsToday: stats.validations_today
+                });
             }
         } catch (error) {
             console.error('Failed to load stats:', error);

@@ -115,13 +115,22 @@ export class StorageService {
     }
 
     /**
-     * Get pending reports (drafts and pending uploads).
+     * Remember the server's ID once a report has been accepted.
+     */
+    async setServerId(clientId: string, serverId: string): Promise<void> {
+        const db = await this.getDb();
+        const report = await db.get('reports', clientId);
+        if (report) {
+            await db.put('reports', { ...report, serverId });
+        }
+    }
+
+    /**
+     * Get reports waiting to be uploaded. Drafts wait for the user instead.
      */
     async getPendingReports(): Promise<LocalReport[]> {
         const db = await this.getDb();
-        const drafts = await db.getAllFromIndex('reports', 'by-status', 'draft');
-        const pending = await db.getAllFromIndex('reports', 'by-status', 'pending_upload');
-        return [...drafts, ...pending];
+        return db.getAllFromIndex('reports', 'by-status', 'pending_upload');
     }
 
     /**
@@ -132,7 +141,7 @@ export class StorageService {
         const report = await db.get('reports', clientId);
         if (report) {
             report.status = status;
-            if (error) report.syncError = error;
+            report.syncError = error;
             await db.put('reports', report);
         }
     }
@@ -288,6 +297,14 @@ export class StorageService {
         }
 
         return item.data as T;
+    }
+
+    /**
+     * Clear cached server data. Reports and queued work are kept.
+     */
+    async clearCache(): Promise<void> {
+        const db = await this.getDb();
+        await db.clear('cache');
     }
 
     /**

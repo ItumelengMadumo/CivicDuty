@@ -45,18 +45,12 @@ class ValidationService:
         if report.reporter_id == user_id:
             raise ValueError("Cannot validate your own report")
         
-        # Check for existing validation of same type
-        existing = await self._get_user_validation(
-            request.report_id,
-            user_id,
-            request.validation_type
-        )
-        if existing:
-            raise ValueError("You have already submitted this validation")
+        if await self._get_user_validation(request.report_id, user_id):
+            raise ValueError("You have already responded to this report")
         
         # Calculate distance from report
         distance = None
-        if request.latitude and request.longitude:
+        if request.latitude is not None and request.longitude is not None:
             distance = geodesic(
                 (report.latitude, report.longitude),
                 (request.latitude, request.longitude)
@@ -174,7 +168,7 @@ class ValidationService:
         query = select(Validation).where(
             Validation.report_id == report_id,
             Validation.is_valid == True
-        )
+        ).order_by(Validation.created_at.desc())
         
         if validation_type:
             query = query.where(Validation.validation_type == validation_type)
@@ -185,16 +179,14 @@ class ValidationService:
     async def _get_user_validation(
         self,
         report_id: uuid.UUID,
-        user_id: uuid.UUID,
-        validation_type: ValidationType
+        user_id: uuid.UUID
     ) -> Optional[Validation]:
-        """Get a specific validation by user and type."""
+        """Get a user's validation of a report, if any."""
         result = await self.db.execute(
             select(Validation).where(
                 and_(
                     Validation.report_id == report_id,
-                    Validation.user_id == user_id,
-                    Validation.validation_type == validation_type
+                    Validation.user_id == user_id
                 )
             )
         )

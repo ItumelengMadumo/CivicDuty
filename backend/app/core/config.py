@@ -3,7 +3,6 @@ Application configuration settings.
 """
 from typing import List, Optional
 from pydantic_settings import BaseSettings
-from pydantic import AnyHttpUrl, validator
 import secrets
 
 
@@ -28,28 +27,17 @@ class Settings(BaseSettings):
     def DATABASE_URL(self) -> str:
         return f"postgresql+asyncpg://{self.POSTGRES_USER}:{self.POSTGRES_PASSWORD}@{self.POSTGRES_SERVER}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"
     
-    @property
-    def SYNC_DATABASE_URL(self) -> str:
-        return f"postgresql://{self.POSTGRES_USER}:{self.POSTGRES_PASSWORD}@{self.POSTGRES_SERVER}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"
-    
-    # Redis
-    REDIS_URL: str = "redis://localhost:6379/0"
-    
     # S3/Object Storage
     S3_ENDPOINT_URL: Optional[str] = None
+    # Address browsers use for uploads and downloads, if it differs from the one above
+    S3_PUBLIC_ENDPOINT_URL: Optional[str] = None
     S3_ACCESS_KEY: str = ""
     S3_SECRET_KEY: str = ""
     S3_BUCKET_NAME: str = "civicduty-media"
     S3_REGION: str = "us-east-1"
     
-    # CORS
+    # CORS (set from the environment as a JSON list)
     BACKEND_CORS_ORIGINS: List[str] = ["http://localhost:4200", "http://localhost:8080"]
-    
-    @validator("BACKEND_CORS_ORIGINS", pre=True)
-    def assemble_cors_origins(cls, v):
-        if isinstance(v, str):
-            return [i.strip() for i in v.split(",")]
-        return v
     
     # Scoring configuration
     SCORE_BASE: float = 10.0
@@ -77,6 +65,7 @@ class Settings(BaseSettings):
     class Config:
         env_file = ".env"
         case_sensitive = True
+        extra = "ignore"  # .env is shared with docker-compose
 
 
 settings = Settings()

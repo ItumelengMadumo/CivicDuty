@@ -1,12 +1,21 @@
 import { Component, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
+import { animate, style, transition, trigger } from '@angular/animations';
 
-import { ToastService, Toast } from '../../core/services/toast.service';
+import { ToastService, Toast } from '../../../core/services/toast.service';
 
 @Component({
     selector: 'app-toast',
     standalone: true,
     imports: [CommonModule],
+    animations: [
+        trigger('slideIn', [
+            transition(':enter', [
+                style({ transform: 'translateY(1rem)', opacity: 0 }),
+                animate('200ms ease-out', style({ transform: 'none', opacity: 1 }))
+            ])
+        ])
+    ],
     template: `
     <div class="toast-container">
       @for (toast of toastService.activeToasts(); track toast.id) {

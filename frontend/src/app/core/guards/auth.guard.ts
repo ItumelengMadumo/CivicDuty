@@ -49,7 +49,14 @@ export const identifiedUserGuard: CanActivateFn = (route, state) => {
 };
 
 /**
- * Guard to protect admin routes.
+ * Guard to protect routes for moderators and admins.
+ */
+export const moderatorGuard: CanActivateFn = () => {
+    return inject(AuthService).isModerator() || inject(Router).createUrlTree(['/']);
+};
+
+/**
+ * Guard to protect admin-only routes.
  */
 export const adminGuard: CanActivateFn = (route, state) => {
     const authService = inject(AuthService);

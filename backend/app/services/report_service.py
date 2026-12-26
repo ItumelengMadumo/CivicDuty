@@ -8,11 +8,12 @@ import math
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, and_, or_
-from sqlalchemy.orm import selectinload
 
 from app.models.report import Report, ReportMedia, ReportStatusEvent, ReportCategory, ReportStatus
 from app.models.user import User
 from app.core.config import settings
+from app.core.time import utcnow
+from app.services.media_service import media_service
 from app.schemas.report import (
     ReportCreateRequest,
     ReportUpdateRequest,
@@ -36,13 +37,19 @@ class ReportService:
         self,
         request: ReportCreateRequest,
         reporter_id: uuid.UUID
-    ) -> Report:
-        """Create a new report."""
+    ) -> Tuple[Report, bool]:
+        """
+        Create a new report.
+        Returns the report and whether it is new, so that a retried offline
+        sync gets the original back instead of a duplicate.
+        """
         # Check for duplicate client_id
         if request.client_id:
             existing = await self.get_by_client_id(request.client_id)
             if existing:
-                return existing  # Idempotent for offline sync
+                if existing.reporter_id != reporter_id:
+                    raise ValueError("client_id is already in use")
+                return existing, False
         
         # Get reporter for trust multiplier
         reporter = await self.db.get(User, reporter_id)
@@ -53,28 +60,29 @@ class ReportService:
             reporter_id=reporter_id,
             category=request.category,
             subcategory=request.subcategory,
+            title=request.title,
             description=request.description,
+            address=request.address,
             latitude=request.latitude,
             longitude=request.longitude,
             location_accuracy=request.location_accuracy,
             captured_at=request.captured_at,
-            submitted_at=datetime.utcnow(),
+            submitted_at=utcnow(),
             status=ReportStatus.SUBMITTED,
             base_score=settings.SCORE_BASE,
-            trust_multiplier=trust_multiplier
+            trust_multiplier=trust_multiplier,
+            media=[],
+            status_history=[ReportStatusEvent(
+                previous_status=None,
+                new_status=ReportStatus.SUBMITTED,
+                change_source="user"
+            )],
+            confirmation_count=0,
+            flag_count=0
         )
         
         self.db.add(report)
         await self.db.flush()
-        
-        # Record status event
-        event = ReportStatusEvent(
-            report_id=report.id,
-            previous_status=None,
-            new_status=ReportStatus.SUBMITTED,
-            change_source="user"
-        )
-        self.db.add(event)
         
         # Calculate initial score
         await self._recalculate_score(report)
@@ -82,23 +90,11 @@ class ReportService:
         await self.db.commit()
         await self.db.refresh(report)
         
-        return report
+        return report, True
     
-    async def get_by_id(
-        self,
-        report_id: uuid.UUID,
-        include_media: bool = True,
-        include_history: bool = False
-    ) -> Optional[Report]:
-        """Get report by ID with optional related data."""
-        query = select(Report).where(Report.id == report_id)
-        
-        if include_media:
-            query = query.options(selectinload(Report.media))
-        if include_history:
-            query = query.options(selectinload(Report.status_history))
-        
-        result = await self.db.execute(query)
+    async def get_by_id(self, report_id: uuid.UUID) -> Optional[Report]:
+        """Get report by ID, with its media and status history."""
+        result = await self.db.execute(select(Report).where(Report.id == report_id))
         return result.scalar_one_or_none()
     
     async def get_by_client_id(self, client_id: str) -> Optional[Report]:
@@ -114,7 +110,7 @@ class ReportService:
         user_id: Optional[uuid.UUID] = None
     ) -> ReportListResponse:
         """List reports with filters and pagination."""
-        query = select(Report).options(selectinload(Report.media))
+        query = select(Report)
         
         # Apply filters
         conditions = []
@@ -138,7 +134,7 @@ class ReportService:
             conditions.append(Report.created_at <= filters.date_to)
         
         # Geographic bounds
-        if all([filters.north, filters.south, filters.east, filters.west]):
+        if None not in (filters.north, filters.south, filters.east, filters.west):
             conditions.append(Report.latitude <= filters.north)
             conditions.append(Report.latitude >= filters.south)
             conditions.append(Report.longitude <= filters.east)
@@ -254,6 +250,9 @@ class ReportService:
         if report.status not in [ReportStatus.SUBMITTED, ReportStatus.DRAFT]:
             raise ValueError("Report cannot be modified in current state")
         
+        if request.title is not None:
+            report.title = request.title
+        
         if request.description is not None:
             report.description = request.description
         
@@ -281,70 +280,74 @@ class ReportService:
         
         previous_status = report.status
         report.status = new_status
-        
-        # Record status event
-        event = ReportStatusEvent(
-            report_id=report_id,
+        report.status_history.append(ReportStatusEvent(
             previous_status=previous_status,
             new_status=new_status,
             changed_by_id=changed_by_id,
             change_source=change_source,
             notes=notes
-        )
-        self.db.add(event)
+        ))
         
         await self.db.commit()
         await self.db.refresh(report)
         
         return report
     
-    async def add_media(
+    async def start_media_upload(
         self,
-        report_id: uuid.UUID,
-        storage_key: str,
+        report: Report,
         media_type: str,
         mime_type: str,
+        file_size: int
+    ) -> Tuple[ReportMedia, str]:
+        """Record a pending upload and return it with its pre-signed URL."""
+        media_id = uuid.uuid4()
+        upload_url, key = media_service.generate_upload_url(media_id, mime_type)
+        
+        media = ReportMedia(
+            id=media_id,
+            report_id=report.id,
+            storage_key=key,
+            media_type=media_type,
+            mime_type=mime_type,
+            file_size=file_size
+        )
+        self.db.add(media)
+        await self.db.commit()
+        
+        return media, upload_url
+    
+    async def complete_media_upload(
+        self,
+        report: Report,
+        media: ReportMedia,
         file_size: int,
         width: Optional[int] = None,
         height: Optional[int] = None,
-        duration: Optional[int] = None,
-        captured_at: Optional[datetime] = None
+        duration: Optional[int] = None
     ) -> ReportMedia:
-        """Add media to a report."""
-        media = ReportMedia(
-            report_id=report_id,
-            storage_key=storage_key,
-            media_type=media_type,
-            mime_type=mime_type,
-            file_size=file_size,
-            width=width,
-            height=height,
-            duration=duration,
-            captured_at=captured_at,
-            upload_status="completed",
-            uploaded_at=datetime.utcnow()
-        )
-        self.db.add(media)
+        """Mark an upload as complete and update the report's evidence score."""
+        media.file_size = file_size
+        media.width = width
+        media.height = height
+        media.duration = duration
+        media.upload_status = "completed"
+        media.uploaded_at = utcnow()
         
-        # Recalculate score
-        report = await self.get_by_id(report_id)
-        if report:
-            await self._recalculate_score(report)
-        
+        await self._recalculate_score(report)
         await self.db.commit()
-        await self.db.refresh(media)
         
         return media
     
     async def get_score_breakdown(self, report_id: uuid.UUID) -> ReportScoreBreakdown:
         """Get detailed score breakdown for a report."""
-        report = await self.get_by_id(report_id, include_media=True)
+        report = await self.get_by_id(report_id)
         
         if not report:
             raise ValueError("Report not found")
         
-        has_photo = any(m.media_type == "photo" for m in report.media)
-        has_video = any(m.media_type == "video" for m in report.media)
+        has_photo = any(m.media_type == "photo" for m in self._uploaded_media(report))
+        has_video = any(m.media_type == "video" for m in self._uploaded_media(report))
         
         return ReportScoreBreakdown(
             base_score=report.base_score,
@@ -355,7 +358,7 @@ class ReportService:
             has_photo=has_photo,
             has_video=has_video,
             has_gps=report.location_accuracy is not None and report.location_accuracy < 100,
-            media_count=len(report.media),
+            media_count=len(self._uploaded_media(report)),
             confirmation_count=report.confirmation_count,
             flag_count=report.flag_count,
             escalation_threshold=settings.SCORE_ESCALATION_THRESHOLD,
@@ -364,7 +367,7 @@ class ReportService:
     
     async def recalculate_score(self, report_id: uuid.UUID):
         """Public method to recalculate report score."""
-        report = await self.get_by_id(report_id, include_media=True)
+        report = await self.get_by_id(report_id)
         if report:
             await self._recalculate_score(report)
             await self.db.commit()
@@ -374,7 +377,7 @@ class ReportService:
         # Evidence score from media
         evidence_score = 0.0
         
-        for media in report.media:
+        for media in self._uploaded_media(report):
             if media.media_type == "photo":
                 evidence_score += settings.SCORE_MEDIA_PHOTO
             elif media.media_type == "video":
@@ -412,6 +415,17 @@ class ReportService:
                 notes="Reached community confirmation threshold"
             )
     
+    @staticmethod
+    def _uploaded_media(report: Report) -> List[ReportMedia]:
+        """Media whose upload finished. Pending uploads are never shown or scored."""
+        return [m for m in report.media if m.upload_status == "completed"]
+    
+    @staticmethod
+    def _media_to_response(media: ReportMedia) -> MediaResponse:
+        response = MediaResponse.model_validate(media)
+        response.storage_url = media_service.generate_download_url(media.storage_key)
+        return response
+    
     def _to_response(
         self,
         report: Report,
@@ -424,6 +438,7 @@ class ReportService:
             client_id=report.client_id,
             category=report.category,
             subcategory=report.subcategory,
+            title=report.title,
             description=report.description,
             latitude=report.latitude,
             longitude=report.longitude,
@@ -438,8 +453,8 @@ class ReportService:
             submitted_at=report.submitted_at,
             created_at=report.created_at,
             updated_at=report.updated_at,
-            media=[MediaResponse.model_validate(m) for m in report.media],
-            status_history=[StatusEventResponse.model_validate(e) for e in (report.status_history or [])],
+            media=[self._media_to_response(m) for m in self._uploaded_media(report)],
+            status_history=[StatusEventResponse.model_validate(e) for e in report.status_history],
             reporter_trust_score=reporter.trust_score if reporter else 50.0,
             is_own_report=report.reporter_id == current_user_id if current_user_id else False
         )

@@ -9,6 +9,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.dialects.postgresql import UUID, JSONB, ARRAY
 import enum
 
+from app.core.time import utcnow
 from app.db.base import Base
 
 
@@ -53,8 +54,8 @@ class Export(Base):
     
     # Filters used
     categories: Mapped[Optional[List[str]]] = mapped_column(ARRAY(String), nullable=True)
-    date_from: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
-    date_to: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    date_from: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    date_to: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     min_score: Mapped[Optional[float]] = mapped_column(nullable=True)
     statuses: Mapped[Optional[List[str]]] = mapped_column(ARRAY(String), nullable=True)
     
@@ -78,7 +79,7 @@ class Export(Base):
     error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     
     # Timestamps
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
-    started_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
-    completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
-    expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    started_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)

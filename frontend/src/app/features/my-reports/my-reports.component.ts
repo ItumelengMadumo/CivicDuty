@@ -1,18 +1,35 @@
-import { Component, OnInit, inject, signal, computed } from '@angular/core';
+import { Component, OnDestroy, OnInit, inject, signal, computed } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { RouterModule } from '@angular/router';
+import { firstValueFrom } from 'rxjs';
 
 import { ReportService } from '../../core/services/report.service';
 import { StorageService } from '../../core/services/storage.service';
 import { NetworkService } from '../../core/services/network.service';
 import { SyncService } from '../../core/services/sync.service';
 import { ToastService } from '../../core/services/toast.service';
-import { LocalReport, CATEGORY_META, STATUS_META } from '../../core/models';
+import { errorMessage, isRetryable } from '../../core/api-error';
+import { ReportCategory, ReportStatus, CATEGORY_META } from '../../core/models';
 import {
     LoadingSpinnerComponent,
     CategoryBadgeComponent,
     StatusBadgeComponent
 } from '../../shared/components';
+
+/** One row: a report on the server, or one that is still only on this device. */
+interface ReportRow {
+    key: string;
+    id?: string;
+    clientId?: string;
+    title: string;
+    description: string;
+    category: ReportCategory;
+    status: ReportStatus;
+    createdAt: Date;
+    thumbnailUrl?: string;
+    synced: boolean;
+    syncError?: string;
+}
 
 type FilterTab = 'all' | 'pending' | 'synced' | 'draft';
 
@@ -37,7 +54,7 @@ type FilterTab = 'all' | 'pending' | 'synced' | 'draft';
 
       <!-- Filter Tabs -->
       <div class="filter-tabs">
-        @for (tab of tabs; track tab.value) {
+        @for (tab of tabs(); track tab.value) {
           <button 
             class="tab"
             [class.active]="activeTab() === tab.value"
@@ -63,7 +80,7 @@ type FilterTab = 'all' | 'pending' | 'synced' | 'draft';
             <a routerLink="/report/new" class="btn btn-primary">Create Report</a>
           </div>
         } @else {
-          @for (report of filteredReports(); track report.clientId || report.id) {
+          @for (report of filteredReports(); track report.key) {
             <a 
               [routerLink]="report.id ? ['/report', report.id] : null"
               class="report-card"
@@ -76,7 +93,7 @@ type FilterTab = 'all' | 'pending' | 'synced' | 'draft';
                   <img [src]="report.thumbnailUrl" [alt]="report.title" />
                 } @else {
                   <span class="thumb-placeholder">
-                    {{ CATEGORY_META[report.category]?.icon || '📌' }}
+                    {{ CATEGORY_META[report.category].icon }}
                   </span>
                 }
               </div>
@@ -88,7 +105,7 @@ type FilterTab = 'all' | 'pending' | 'synced' | 'draft';
                   <app-status-badge [status]="report.status" />
                 </div>
                 <h3 class="report-title">{{ report.title }}</h3>
-                <p class="report-description">{{ report.description | slice:0:80 }}...</p>
+                <p class="report-description">{{ report.description | slice:0:80 }}</p>
                 <div class="report-meta">
                   <span>{{ report.createdAt | date:'shortDate' }}</span>
                   @if (!report.synced) {
@@ -110,9 +127,11 @@ type FilterTab = 'all' | 'pending' | 'synced' | 'draft';
                     📤
                   </button>
                 }
-                <button class="action-btn" (click)="deleteReport($event, report)">
-                  🗑️
-                </button>
+                @if (!report.synced) {
+                  <button class="action-btn" (click)="deleteReport($event, report)">
+                    🗑️
+                  </button>
+                }
               </div>
             </a>
           }
@@ -353,7 +372,7 @@ type FilterTab = 'all' | 'pending' | 'synced' | 'draft';
 
     .fab {
       position: fixed;
-      bottom: 5.5rem;
+      bottom: calc(var(--nav-height) + 1rem);
       right: 1rem;
       width: 3.5rem;
       height: 3.5rem;
@@ -370,7 +389,7 @@ type FilterTab = 'all' | 'pending' | 'synced' | 'draft';
     }
   `]
 })
-export class MyReportsComponent implements OnInit {
+export class MyReportsComponent implements OnInit, OnDestroy {
     private reportService = inject(ReportService);
     private storageService = inject(StorageService);
     private networkService = inject(NetworkService);
@@ -379,7 +398,7 @@ export class MyReportsComponent implements OnInit {
 
     CATEGORY_META = CATEGORY_META;
 
-    reports = signal<LocalReport[]>([]);
+    reports = signal<ReportRow[]>([]);
     isLoading = signal(true);
     isSyncing = signal(false);
     activeTab = signal<FilterTab>('all');
@@ -417,22 +436,80 @@ export class MyReportsComponent implements OnInit {
         }
     });
 
+    private objectUrls: string[] = [];
+
     ngOnInit(): void {
         this.loadReports();
+    }
+
+    ngOnDestroy(): void {
+        this.releaseThumbnails();
+    }
+
+    private releaseThumbnails(): void {
+        this.objectUrls.forEach(url => URL.revokeObjectURL(url));
+        this.objectUrls = [];
     }
 
     async loadReports(): Promise<void> {
         this.isLoading.set(true);
 
         try {
-            const reports = await this.storageService.getAllReports();
-            // Sort by date, newest first
-            reports.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-            this.reports.set(reports);
+            const local = await this.storageService.getAllReports();
+            const server = await this.loadServerRows();
+            this.releaseThumbnails();
+
+            // Offline, fall back to the copies of uploaded reports kept on this device
+            const localRows = local
+                .filter(r => r.status !== 'synced' || !server)
+                .map((r): ReportRow => {
+                    const thumbnail = r.media[0]?.thumbnailBlob;
+                    const thumbnailUrl = thumbnail && URL.createObjectURL(thumbnail);
+                    if (thumbnailUrl) this.objectUrls.push(thumbnailUrl);
+                    return {
+                        key: r.clientId,
+                        id: r.status === 'synced' ? r.serverId : undefined,
+                        clientId: r.clientId,
+                        title: r.title || 'Untitled report',
+                        description: r.description || '',
+                        category: r.category,
+                        status: r.status === 'synced' ? 'submitted' : r.status,
+                        createdAt: r.createdAt,
+                        thumbnailUrl,
+                        synced: r.status === 'synced',
+                        syncError: r.syncError
+                    };
+                });
+
+            // A report whose photos are still uploading exists in both places
+            const pending = new Set(localRows.map(r => r.clientId));
+            const rows = [...localRows, ...(server || []).filter(r => !pending.has(r.clientId))];
+            this.reports.set(rows.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime()));
         } catch (error) {
             console.error('Failed to load reports:', error);
         } finally {
             this.isLoading.set(false);
+        }
+    }
+
+    /** The user's reports on the server, or null if it cannot be reached. */
+    private async loadServerRows(): Promise<ReportRow[] | null> {
+        try {
+            const page = await firstValueFrom(this.reportService.getMyReports(1, 100));
+            return page.items.map(r => ({
+                key: r.id,
+                id: r.id,
+                clientId: r.clientId,
+                title: r.title || 'Untitled report',
+                description: r.description || '',
+                category: r.category,
+                status: r.status,
+                createdAt: r.createdAt,
+                thumbnailUrl: r.media.find(m => m.mediaType === 'photo')?.storageUrl,
+                synced: true
+            }));
+        } catch {
+            return null;
         }
     }
 
@@ -448,7 +525,11 @@ export class MyReportsComponent implements OnInit {
         try {
             await this.syncService.sync();
             await this.loadReports();
-            this.toastService.success('Sync complete!');
+            if (this.pendingCount() === 0) {
+                this.toastService.success('Sync complete!');
+            } else {
+                this.toastService.warning('Some reports could not be uploaded yet');
+            }
         } catch (error) {
             this.toastService.error('Sync failed');
         } finally {
@@ -456,29 +537,32 @@ export class MyReportsComponent implements OnInit {
         }
     }
 
-    async submitDraft(event: Event, report: LocalReport): Promise<void> {
+    async submitDraft(event: Event, report: ReportRow): Promise<void> {
         event.preventDefault();
         event.stopPropagation();
 
         try {
-            await this.storageService.updateReportStatus(report.clientId, 'pending');
-            await this.reportService.submitReport(report.clientId);
+            await this.reportService.submitReport(report.clientId!);
             await this.loadReports();
             this.toastService.success('Report submitted!');
         } catch (error: any) {
-            this.toastService.info('Will sync when online');
+            if (isRetryable(error)) {
+                this.toastService.info('It will upload when the connection is back');
+            } else {
+                this.toastService.error(errorMessage(error, 'The server rejected this report'));
+            }
             await this.loadReports();
         }
     }
 
-    async deleteReport(event: Event, report: LocalReport): Promise<void> {
+    async deleteReport(event: Event, report: ReportRow): Promise<void> {
         event.preventDefault();
         event.stopPropagation();
 
         if (!confirm('Delete this report?')) return;
 
         try {
-            await this.storageService.deleteReport(report.clientId);
+            await this.reportService.deleteLocalReport(report.clientId!);
             await this.loadReports();
             this.toastService.success('Report deleted');
         } catch (error) {

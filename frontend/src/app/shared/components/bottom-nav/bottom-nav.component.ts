@@ -2,8 +2,8 @@ import { Component, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { RouterModule } from '@angular/router';
 
-import { AuthService } from '../../core/services/auth.service';
-import { ReportService } from '../../core/services/report.service';
+import { AuthService } from '../../../core/services/auth.service';
+import { ReportService } from '../../../core/services/report.service';
 
 interface NavItem {
     path: string;
@@ -22,7 +22,6 @@ interface NavItem {
         <a 
           [routerLink]="item.path" 
           routerLinkActive="active"
-          [routerLinkActiveOptions]="{ exact: item.path === '/' }"
           class="nav-item"
         >
           <span class="nav-icon">{{ item.icon }}</span>
@@ -96,11 +95,6 @@ interface NavItem {
       text-align: center;
     }
 
-    @media (min-width: 768px) {
-      .bottom-nav {
-        display: none;
-      }
-    }
   `]
 })
 export class BottomNavComponent {
@@ -109,13 +103,13 @@ export class BottomNavComponent {
 
     get navItems(): NavItem[] {
         const items: NavItem[] = [
-            { path: '/', label: 'Map', icon: '🗺️' },
+            { path: '/map', label: 'Map', icon: '🗺️' },
             { path: '/report/new', label: 'Report', icon: '📝' },
             { path: '/my-reports', label: 'My Reports', icon: '📋', badge: this.reportService.pendingCount() },
             { path: '/profile', label: 'Profile', icon: '👤' }
         ];
 
-        if (this.auth.isAdmin()) {
+        if (this.auth.isModerator()) {
             items.push({ path: '/admin', label: 'Admin', icon: '⚙️' });
         }
 

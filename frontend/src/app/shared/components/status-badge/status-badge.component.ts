@@ -1,7 +1,7 @@
-import { Component, Input, Output, EventEmitter, computed } from '@angular/core';
+import { Component, Input } from '@angular/core';
 import { CommonModule } from '@angular/common';
 
-import { ReportStatus, STATUS_META } from '../../core/models';
+import { ReportStatus, STATUS_META } from '../../../core/models';
 
 @Component({
     selector: 'app-status-badge',
@@ -38,7 +38,7 @@ import { ReportStatus, STATUS_META } from '../../core/models';
 export class StatusBadgeComponent {
     @Input({ required: true }) status!: ReportStatus;
 
-    meta = computed(() => {
+    meta() {
         return STATUS_META[this.status] || { label: this.status, color: '#6b7280', icon: '❓' };
-    });
+    }
 }

@@ -30,7 +30,10 @@ async def authenticate_anonymous(
     Returns a device-bound token valid for 1 year.
     """
     service = UserService(db)
-    return await service.authenticate_anonymous(request)
+    try:
+        return await service.authenticate_anonymous(request)
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
 
 
 @router.post("/register", response_model=TokenResponse)
@@ -115,7 +118,7 @@ async def refresh_token(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
     
     if token_data.is_anonymous:
-        token = create_anonymous_token(user.device_hash)
+        token = create_anonymous_token(user.id)
         expires_in = settings.ANONYMOUS_TOKEN_EXPIRE_DAYS * 24 * 60 * 60
     else:
         token = create_access_token(str(user.id), token_type="user")
