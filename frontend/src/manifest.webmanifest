@@ -1,7 +1,7 @@
 {
     "name": "CivicDuty",
     "short_name": "CivicDuty",
-    "description": "Community-powered civic reporting system",
+    "description": "Report maintenance, incidents and tip-offs in your estate",
     "theme_color": "#2563eb",
     "background_color": "#f8fafc",
     "display": "standalone",
@@ -30,8 +30,8 @@
         {
             "name": "Report Issue",
             "short_name": "Report",
-            "description": "Create a new civic report",
-            "url": "/report/new"
+            "description": "Report something in your estate",
+            "url": "/reports/new"
         }
     ]
 }

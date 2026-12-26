@@ -29,30 +29,6 @@
     ],
     "dataGroups": [
         {
-            "name": "api-categories",
-            "urls": [
-                "/api/v1/categories"
-            ],
-            "cacheConfig": {
-                "maxSize": 10,
-                "maxAge": "1d",
-                "timeout": "10s",
-                "strategy": "freshness"
-            }
-        },
-        {
-            "name": "api-reports",
-            "urls": [
-                "/api/v1/reports/map"
-            ],
-            "cacheConfig": {
-                "maxSize": 50,
-                "maxAge": "5m",
-                "timeout": "10s",
-                "strategy": "freshness"
-            }
-        },
-        {
             "name": "map-tiles",
             "urls": [
                 "https://tile.openstreetmap.org/**"

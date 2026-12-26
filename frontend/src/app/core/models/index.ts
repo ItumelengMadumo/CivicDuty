@@ -1,285 +1,263 @@
-/**
- * Core data models for CivicDuty
- */
+/** The API's data, with the names the API uses. */
 
-// User models
-export interface User {
+export type Role = 'member' | 'guard' | 'contractor' | 'manager' | 'director';
+export type ReportType = 'maintenance' | 'incident';
+export type ReportStatus = 'submitted' | 'acknowledged' | 'in_progress' | 'resolved' | 'rejected' | 'duplicate';
+export type Priority = 'low' | 'normal' | 'high' | 'urgent';
+export type TipOffStatus = 'received' | 'acknowledged' | 'investigating' | 'closed';
+
+export interface Estate {
     id: string;
-    role: UserRole;
-    status: UserStatus;
-    trustScore: number;
-    reportsSubmitted: number;
-    reportsConfirmed: number;
-    validationsGiven: number;
-    createdAt: Date;
-    isAnonymous: boolean;
-    displayName?: string;
-    email?: string;
-    phone?: string;
-    emailVerified?: boolean;
-    phoneVerified?: boolean;
+    name: string;
+    body_name: string;
+    is_active: boolean;
 }
 
-export type UserRole = 'anonymous' | 'user' | 'moderator' | 'admin';
-export type UserStatus = 'active' | 'suspended' | 'banned';
-
-// Auth models
-export interface TokenResponse {
-    access_token: string;
-    token_type: string;
-    expires_in: number;
-    user_id: string;
-    is_anonymous: boolean;
-}
-
-export interface AuthState {
-    isAuthenticated: boolean;
-    isAnonymous: boolean;
-    userId: string | null;
-    token: string | null;
-    expiresAt: Date | null;
-}
-
-// Report models
-export interface Report {
+export interface Zone {
     id: string;
-    clientId?: string;
-    category: ReportCategory;
-    subcategory?: string;
-    title?: string;
-    description?: string;
-    latitude: number;
-    longitude: number;
-    locationAccuracy?: number;
-    address?: string;
-    status: ReportStatus;
-    totalScore: number;
-    confirmationCount: number;
-    flagCount: number;
-    isEligibleForEscalation: boolean;
-    capturedAt: Date;
-    submittedAt?: Date;
-    createdAt: Date;
-    updatedAt: Date;
-    media: ReportMedia[];
-    statusHistory: StatusEvent[];
-    reporterTrustScore: number;
-    isOwnReport: boolean;
+    name: string;
+    is_active: boolean;
 }
 
-export type ReportCategory =
-    | 'infrastructure'
-    | 'environment'
-    | 'safety'
-    | 'vehicles'
-    | 'public_space'
-    | 'lighting'
-    | 'sanitation'
-    | 'water'
-    | 'other';
-
-export type ReportStatus =
-    | 'draft'
-    | 'pending_upload'
-    | 'submitted'
-    | 'community_confirmed'
-    | 'under_review'
-    | 'escalated'
-    | 'acknowledged'
-    | 'in_progress'
-    | 'resolved'
-    | 'rejected'
-    | 'duplicate';
-
-export interface ReportMedia {
+export interface Unit {
     id: string;
-    mediaType: 'photo' | 'video';
-    mimeType: string;
-    fileSize: number;
-    width?: number;
-    height?: number;
-    duration?: number;
-    storageUrl?: string;
-    thumbnailUrl?: string;
-    uploadStatus: string;
-    capturedAt?: Date;
+    zone_id: string | null;
+    name: string;
+    occupant: string | null;
+    is_active: boolean;
 }
 
-export interface StatusEvent {
-    id: string;
-    previousStatus?: ReportStatus;
-    newStatus: ReportStatus;
-    changeSource: string;
-    notes?: string;
-    createdAt: Date;
-}
-
-export interface ReportMapItem {
-    id: string;
-    category: ReportCategory;
-    status: ReportStatus;
-    latitude: number;
-    longitude: number;
-    totalScore: number;
-    confirmationCount: number;
-    createdAt: Date;
-}
-
-export interface ReportScoreBreakdown {
-    baseScore: number;
-    evidenceScore: number;
-    communityScore: number;
-    trustMultiplier: number;
-    totalScore: number;
-    hasPhoto: boolean;
-    hasVideo: boolean;
-    hasGps: boolean;
-    mediaCount: number;
-    confirmationCount: number;
-    flagCount: number;
-    escalationThreshold: number;
-    isEligibleForEscalation: boolean;
-}
-
-// Validation models
-export type ValidationType = 'confirm' | 'flag_false' | 'flag_malicious' | 'flag_duplicate';
-
-export interface Validation {
-    id: string;
-    reportId: string;
-    validationType: ValidationType;
-    weight: number;
-    distanceFromReport?: number;
-    createdAt: Date;
-}
-
-export interface ValidationCreate {
-    reportId: string;
-    validationType: ValidationType;
-    latitude?: number;
-    longitude?: number;
-}
-
-export interface ValidationSummary {
-    reportId: string;
-    confirmationCount: number;
-    flagFalseCount: number;
-    flagMaliciousCount: number;
-    flagDuplicateCount: number;
-    totalConfirmationWeight: number;
-    totalFlagWeight: number;
-    userValidation?: Validation;
-}
-
-// Category models
 export interface Category {
     id: string;
-    code: string;
+    report_type: ReportType;
     name: string;
-    description?: string;
-    icon?: string;
-    color?: string;
-    parentId?: string;
-    isActive: boolean;
-    sortOrder: number;
+    icon: string;
+    is_active: boolean;
 }
 
-// Paginated response
-export interface PaginatedResponse<T> {
-    items: T[];
+export interface EstateSetup {
+    estate: Estate;
+    zones: Zone[];
+    units: Unit[];
+    categories: Category[];
+    takes_tip_offs: boolean;
+    tip_off_code: string | null;
+}
+
+export interface Membership {
+    id: string;
+    role: Role;
+    handles_tip_offs: boolean;
+    estate: Estate;
+    unit: Unit | null;
+}
+
+export interface Profile {
+    id: string;
+    email: string;
+    display_name: string;
+    phone: string | null;
+    is_platform_admin: boolean;
+    memberships: Membership[];
+}
+
+export interface Person {
+    id: string;
+    display_name: string;
+}
+
+export interface Member {
+    id: string;
+    user: Person & { email: string; phone: string | null };
+    role: Role;
+    unit: Unit | null;
+    handles_tip_offs: boolean;
+    is_active: boolean;
+    created_at: string;
+}
+
+export interface Invitation {
+    id: string;
+    code: string;
+    role: Role;
+    unit: Unit | null;
+    label: string | null;
+    created_at: string;
+    expires_at: string;
+}
+
+export interface NewReport {
+    client_id: string;
+    report_type: ReportType;
+    category_id: string;
+    title: string;
+    description: string | null;
+    zone_id: string | null;
+    unit_id: string | null;
+    landmark: string | null;
+    latitude: number | null;
+    longitude: number | null;
+    location_accuracy: number | null;
+    captured_at: string;
+}
+
+export interface ReportSummary {
+    id: string;
+    number: number;
+    report_type: ReportType;
+    category: Category;
+    title: string;
+    zone: { id: string; name: string } | null;
+    unit: { id: string; name: string } | null;
+    landmark: string | null;
+    latitude: number | null;
+    longitude: number | null;
+    status: ReportStatus;
+    priority: Priority;
+    captured_at: string;
+    created_at: string;
+    updated_at: string;
+    affected_count: number;
+    is_mine: boolean;
+    is_assigned_to_me: boolean;
+}
+
+export interface ReportEvent {
+    action: 'submitted' | 'status' | 'assigned' | 'priority' | 'note';
+    detail: string | null;
+    notes: string | null;
+    actor_name: string | null;
+    created_at: string;
+}
+
+export interface ReportDetail extends ReportSummary {
+    description: string | null;
+    location_accuracy: number | null;
+    resolved_at: string | null;
+    reporter: Person | null;
+    assignee: Person | null;
+    media: { id: string; media_type: 'photo' | 'video'; url: string; created_at: string }[];
+    events: ReportEvent[];
+    affects_me: boolean;
+    allowed_statuses: ReportStatus[];
+    can_manage: boolean;
+    can_add_media: boolean;
+    can_mark_affected: boolean;
+}
+
+export interface ReportPage {
+    items: ReportSummary[];
     total: number;
     page: number;
-    pageSize: number;
-    totalPages: number;
+    page_size: number;
 }
 
-// Export models
-export type ExportFormat = 'pdf' | 'csv' | 'json';
+export interface ReportStats {
+    open_by_type: Record<ReportType, number>;
+    open_by_priority: Record<Priority, number>;
+    unassigned: number;
+    resolved_last_30_days: number;
+    average_days_to_resolve: number | null;
+}
 
-export interface Export {
+export interface TipOffForm {
+    estate_name: string;
+    is_open: boolean;
+    staff: { id: string; display_name: string; role: Role; reads_tip_offs: boolean }[];
+}
+
+export interface TipOffMessage {
+    from_reporter: boolean;
+    handler_name: string | null;
+    body: string;
+    sent_on: string;
+}
+
+export interface TipOffCase {
+    estate_name: string;
+    subject: string;
+    status: TipOffStatus;
+    outcome: string | null;
+    has_reader: boolean;
+    messages: TipOffMessage[];
+}
+
+export interface TipOffSummary {
     id: string;
-    name: string;
-    format: ExportFormat;
-    status: 'pending' | 'processing' | 'completed' | 'failed';
-    reportCount: number;
-    fileSize?: number;
-    createdAt: Date;
+    subject: string;
+    status: TipOffStatus;
+    received_on: string;
 }
 
-// Local draft for offline support
-export interface LocalReport {
-    clientId: string;
-    category: ReportCategory;
-    subcategory?: string;
-    title?: string;
-    description?: string;
-    latitude: number;
-    longitude: number;
-    locationAccuracy?: number;
-    address?: string;
-    capturedAt: Date;
-    createdAt: Date;
-    status: 'draft' | 'pending_upload' | 'synced';
-    media: LocalMedia[];
-    syncError?: string;
-    serverId?: string;
+export interface TipOffDetail extends TipOffSummary {
+    outcome: string | null;
+    messages: TipOffMessage[];
 }
 
+export interface AuditEntry {
+    id: string;
+    actor: Person;
+    action: string;
+    detail: Record<string, unknown> | null;
+    created_at: string;
+}
+
+/** A photo or video on this device, ready to upload. */
 export interface LocalMedia {
     id: string;
     mediaType: 'photo' | 'video';
     mimeType: string;
     fileSize: number;
-    width?: number;
-    height?: number;
-    duration?: number;
-    blob?: Blob;
+    blob: Blob;
     thumbnailBlob?: Blob;
-    uploadStatus: 'pending' | 'uploading' | 'uploaded' | 'failed';
-    uploadError?: string;
 }
 
-// API filter models
-export interface ReportFilters {
-    categories?: ReportCategory[];
-    statuses?: ReportStatus[];
-    minScore?: number;
-    maxScore?: number;
-    dateFrom?: Date;
-    dateTo?: Date;
-    north?: number;
-    south?: number;
-    east?: number;
-    west?: number;
-    page?: number;
-    pageSize?: number;
-    sortBy?: 'created_at' | 'total_score' | 'confirmation_count';
-    sortOrder?: 'asc' | 'desc';
+/** A report saved on this device until the server has all of it. */
+export interface OutboxItem {
+    clientId: string;
+    userId: string;
+    estateId: string;
+    report: NewReport;
+    media: LocalMedia[];
+    serverId?: string;
+    /** Why the server refused it. It is not sent again until the user asks. */
+    error?: string;
 }
 
-// Category metadata for UI
-export const CATEGORY_META: Record<ReportCategory, { label: string; icon: string; color: string; description: string }> = {
-    infrastructure: { label: 'Infrastructure', icon: '🏗️', color: '#6366f1', description: 'Roads, buildings, gates' },
-    environment: { label: 'Environment', icon: '🌿', color: '#22c55e', description: 'Pollution, illegal dumping' },
-    safety: { label: 'Safety', icon: '⚠️', color: '#ef4444', description: 'Hazards, unsafe conditions' },
-    vehicles: { label: 'Vehicles', icon: '🚗', color: '#f59e0b', description: 'Abandoned or unsafe vehicles' },
-    public_space: { label: 'Public Space', icon: '🏞️', color: '#06b6d4', description: 'Parks, walkways, shared areas' },
-    lighting: { label: 'Lighting', icon: '💡', color: '#fbbf24', description: 'Street and area lights' },
-    sanitation: { label: 'Sanitation', icon: '🗑️', color: '#84cc16', description: 'Refuse, sewage' },
-    water: { label: 'Water', icon: '💧', color: '#0ea5e9', description: 'Leaks, flooding, supply' },
-    other: { label: 'Other', icon: '📋', color: '#64748b', description: 'Anything else' }
+export const ROLES: Record<Role, { label: string; help: string }> = {
+    member: { label: 'Member', help: 'Tenant, owner or resident. Reports things and sees all maintenance.' },
+    guard: { label: 'Guard', help: 'Sees every report and handles incidents.' },
+    contractor: { label: 'Contractor', help: 'Sees and updates only the reports assigned to them.' },
+    manager: { label: 'Manager', help: 'Runs the estate: assigns work, invites people, changes the setup.' },
+    director: { label: 'Director or trustee', help: 'Sees everything and exports it, but changes nothing.' }
 };
 
-export const STATUS_META: Record<ReportStatus, { label: string; icon: string; color: string }> = {
-    draft: { label: 'Draft', icon: '✏️', color: '#94a3b8' },
-    pending_upload: { label: 'Uploading', icon: '⏳', color: '#f59e0b' },
-    submitted: { label: 'Submitted', icon: '📨', color: '#3b82f6' },
-    community_confirmed: { label: 'Confirmed', icon: '✓', color: '#22c55e' },
-    under_review: { label: 'Under Review', icon: '🔎', color: '#8b5cf6' },
-    escalated: { label: 'Escalated', icon: '⬆️', color: '#f59e0b' },
-    acknowledged: { label: 'Acknowledged', icon: '👁️', color: '#06b6d4' },
-    in_progress: { label: 'In Progress', icon: '🔧', color: '#0ea5e9' },
-    resolved: { label: 'Resolved', icon: '✅', color: '#10b981' },
-    rejected: { label: 'Rejected', icon: '✕', color: '#ef4444' },
-    duplicate: { label: 'Duplicate', icon: '⧉', color: '#64748b' }
+export const TYPES: Record<ReportType, { label: string; icon: string; color: string }> = {
+    maintenance: { label: 'Maintenance', icon: '🔧', color: '#2563eb' },
+    incident: { label: 'Incident', icon: '🚨', color: '#dc2626' }
 };
+
+export const STATUSES: Record<ReportStatus, { label: string; color: string }> = {
+    submitted: { label: 'New', color: '#1d4ed8' },
+    acknowledged: { label: 'Acknowledged', color: '#0e7490' },
+    in_progress: { label: 'In progress', color: '#b45309' },
+    resolved: { label: 'Resolved', color: '#047857' },
+    rejected: { label: 'Rejected', color: '#b91c1c' },
+    duplicate: { label: 'Duplicate', color: '#475569' }
+};
+
+export const PRIORITIES: Record<Priority, string> = { low: 'Low', normal: 'Normal', high: 'High', urgent: 'Urgent' };
+
+export const TIP_OFF_STATUSES: Record<TipOffStatus, string> = {
+    received: 'Received', acknowledged: 'Acknowledged', investigating: 'Investigating', closed: 'Closed'
+};
+
+/** The keys of one of the tables above, in order and with their type. */
+export function keys<K extends string>(table: Record<K, unknown>): K[] {
+    return Object.keys(table) as K[];
+}
+
+export function placeOf(report: ReportSummary): string {
+    const parts = [report.zone?.name, report.unit?.name, report.landmark].filter(Boolean);
+    return parts.join(', ') || 'Point on the map';
+}

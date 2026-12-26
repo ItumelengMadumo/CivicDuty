@@ -1,29 +1,45 @@
 # 🏛️ CivicDuty
 
-**Community-powered civic reporting platform** that enables residents to document, verify, and surface real-world issues in their living environments in a way that is safe, evidence-based, and resistant to abuse.
+**Reporting for managed estates.** Tenants, guards and contractors report maintenance and incidents, managers see them through, and anyone can send a confidential tip-off. Built first for business and industrial estates.
 
 ## 🌟 Features
 
-### For residents
-- Report an issue with photos or video, GPS location and a landmark
-- Reports are saved on the device first and upload when there is a connection
-- Follow progress, including notes from staff
-- Confirm other people's reports, or flag them as inaccurate, duplicate or abusive
+- **Estates are separate.** Every report, person and setting belongs to one estate. A managing agent can belong to several and switch between them.
+- **Joining is by invitation.** A manager creates a single-use link that carries a role and, if it applies, a unit.
+- **Maintenance and incidents.** Photos or video, a zone, unit, landmark or GPS point, priority, assignment and a history of every change. Members can say "affects me too".
+- **Works offline.** Reports are saved on the device first and sent when there is a connection.
+- **Tip-offs without an account.** Sent from the estate's tip-off link and followed up with a case code.
+- **Oversight.** Numbers for the estate, PDF and CSV exports, and a log of administrative actions.
 
-### For staff
-- See every report, filter by status and category, and move it from submitted to resolved with a note
-- Dashboard of open and resolved reports
-- Export reports as PDF, CSV or JSON
-- Manage users: roles, bans and search (admins only)
+### Who sees what
+
+| Role | Maintenance | Incidents | Can change |
+| --- | --- | --- | --- |
+| Member (tenant, owner, resident) | All, without the reporter's name | Their own | Their own photos |
+| Guard | All | All | Status of incidents, and of anything assigned to them |
+| Contractor | Assigned to them, or their own | Assigned to them, or their own | Status of what is assigned to them |
+| Manager | All | All | Everything in the estate |
+| Director or trustee | All | All | Nothing, but can export |
+
+The rules are in `backend/app/services/report_service.py`.
+
+### How tip-offs are protected
+
+- They are in their own tables, so no report list, export or count can include one.
+- Only managers and directors who were chosen to read tip-offs can open them, and each opening is logged.
+- The sender can exclude any manager or director. That person never sees the tip-off, even if they are chosen to read tip-offs later, and it is left out of their activity log.
+- No account, device or internet address is stored. Only a hash of the case code is kept, so a lost code cannot be recovered.
+- The app and the bundled nginx do not log requests for tip-offs. **If you put another proxy, load balancer or CDN in front, switch off its logging for `/api/v1/tip-offs/`, `/tip-off/` and `/case` too.**
 
 ### Not built yet
-- Verification codes are created but never sent by email or SMS
-- Password reset, rate limiting and push notifications
-- Separate data per estate: everyone on one installation shares the same reports
+
+- Emails and notifications: managers copy invitation links and send them themselves
+- Password reset and rate limiting
+- Response deadlines, contractor links without an account, and automatic deletion of old records
 
 ## 🏗️ Architecture
 
-- `frontend/`: Angular 17 progressive web app. Drafts and unsent reports live in IndexedDB.
+- `frontend/`: Angular 17 progressive web app. Unsent reports live in IndexedDB.
 - `backend/`: FastAPI with async SQLAlchemy and Alembic migrations.
 - PostgreSQL for data, and any S3-compatible store for media. Browsers upload straight to it with signed links.
 
@@ -40,9 +56,13 @@
 cp .env.example .env    # then set SECRET_KEY
 docker compose up -d
 
-# Create the first admin account (asks for a password)
+# Create the platform admin, who adds estates (asks for a password)
 docker compose exec backend python -m app.cli create-admin you@example.com
 ```
+
+Sign in, add an estate, and open the manager's invitation link in another browser.
+
+If you ran a version from before estates existed, its database cannot be upgraded. `docker compose down -v` deletes it so that you can start again.
 
 The app is at http://localhost, the API docs at http://localhost:8000/api/v1/docs and the MinIO console at http://localhost:9001.
 
