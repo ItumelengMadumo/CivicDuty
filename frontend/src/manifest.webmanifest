@@ -1,0 +1,37 @@
+{
+    "name": "CivicDuty",
+    "short_name": "CivicDuty",
+    "description": "Report maintenance, incidents and tip-offs in your estate",
+    "theme_color": "#2563eb",
+    "background_color": "#f8fafc",
+    "display": "standalone",
+    "orientation": "portrait-primary",
+    "scope": "/",
+    "start_url": "/",
+    "icons": [
+        {
+            "src": "assets/icons/icon-192x192.png",
+            "sizes": "192x192",
+            "type": "image/png",
+            "purpose": "any"
+        },
+        {
+            "src": "assets/icons/icon-512x512.png",
+            "sizes": "512x512",
+            "type": "image/png",
+            "purpose": "any"
+        }
+    ],
+    "categories": [
+        "utilities",
+        "social"
+    ],
+    "shortcuts": [
+        {
+            "name": "Report Issue",
+            "short_name": "Report",
+            "description": "Report something in your estate",
+            "url": "/reports/new"
+        }
+    ]
+}
