@@ -13,7 +13,7 @@ class Settings(BaseSettings):
     # Security
     SECRET_KEY: str = secrets.token_urlsafe(32)
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24 * 7  # 7 days
-    ANONYMOUS_TOKEN_EXPIRE_DAYS: int = 365
+    INVITATION_EXPIRE_DAYS: int = 14
     ALGORITHM: str = "HS256"
     
     # Database
@@ -38,22 +38,6 @@ class Settings(BaseSettings):
     
     # CORS (set from the environment as a JSON list)
     BACKEND_CORS_ORIGINS: List[str] = ["http://localhost:4200", "http://localhost:8080"]
-    
-    # Scoring configuration
-    SCORE_BASE: float = 10.0
-    SCORE_MEDIA_PHOTO: float = 15.0
-    SCORE_MEDIA_VIDEO: float = 25.0
-    SCORE_GPS_VERIFIED: float = 10.0
-    SCORE_CONFIRMATION: float = 5.0
-    SCORE_FLAG_PENALTY: float = -10.0
-    SCORE_ESCALATION_THRESHOLD: float = 75.0
-    
-    # Trust score configuration
-    TRUST_INITIAL: float = 50.0
-    TRUST_CONFIRMED_REPORT_BONUS: float = 2.0
-    TRUST_FALSE_REPORT_PENALTY: float = -10.0
-    TRUST_MIN: float = 0.0
-    TRUST_MAX: float = 100.0
     
     # Media configuration
     MAX_IMAGE_SIZE_MB: int = 10

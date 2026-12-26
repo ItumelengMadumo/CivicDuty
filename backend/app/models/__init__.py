@@ -1,29 +1,14 @@
 """
-Database models.
+Database models. Importing this package registers every table.
 """
-from app.models.user import User, UserRole, UserStatus, DeviceSession
-from app.models.report import (
-    Report, ReportMedia, ReportStatusEvent, Category,
-    ReportCategory, ReportStatus
-)
-from app.models.validation import Validation, ValidationType, ModerationAction
-from app.models.export import Export, ExportFormat, ExportStatus
+from app.models.audit import AuditEntry
+from app.models.estate import Category, Estate, Invitation, Membership, MemberRole, ReportType, Unit, Zone
+from app.models.report import Priority, Report, ReportAffected, ReportEvent, ReportMedia, ReportStatus
+from app.models.tip_off import TipOff, TipOffExclusion, TipOffMessage, TipOffStatus
+from app.models.user import User
 
 __all__ = [
-    "User",
-    "UserRole",
-    "UserStatus",
-    "DeviceSession",
-    "Report",
-    "ReportMedia",
-    "ReportStatusEvent",
-    "Category",
-    "ReportCategory",
-    "ReportStatus",
-    "Validation",
-    "ValidationType",
-    "ModerationAction",
-    "Export",
-    "ExportFormat",
-    "ExportStatus",
+    "AuditEntry", "Category", "Estate", "Invitation", "Membership", "MemberRole", "ReportType",
+    "Unit", "Zone", "Priority", "Report", "ReportAffected", "ReportEvent", "ReportMedia",
+    "ReportStatus", "TipOff", "TipOffExclusion", "TipOffMessage", "TipOffStatus", "User",
 ]

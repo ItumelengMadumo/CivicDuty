@@ -8,33 +8,35 @@ import asyncio
 import getpass
 import os
 
-from app.core.security import get_password_hash
+from sqlalchemy import select
+
+from app.core.security import hash_password
 from app.db.session import AsyncSessionLocal, engine
-from app.models.user import User, UserRole
-from app.schemas.user import UserRegisterRequest
-from app.services.user_service import UserService
+from app.models.user import User
+from app.schemas.estate import NewAccount
 
 
 async def create_admin(email: str, password: str) -> str:
-    """Create an admin, or promote an existing account and reset its password."""
-    request = UserRegisterRequest(email=email, password=password)
+    """Create a platform admin, or promote an existing account and reset its password."""
+    account = NewAccount(email=email, password=password, display_name="Platform admin")
     async with AsyncSessionLocal() as db:
-        user = await UserService(db).get_by_email(request.email)
+        user = (await db.execute(select(User).where(User.email == account.email))).scalar_one_or_none()
         created = user is None
         if created:
-            user = User(email=request.email.lower())
+            user = User(email=account.email, display_name=account.display_name)
             db.add(user)
-        user.password_hash = get_password_hash(request.password)
-        user.role = UserRole.ADMIN
+        user.password_hash = hash_password(account.password)
+        user.is_platform_admin = True
+        user.is_active = True
         await db.commit()
     await engine.dispose()
-    return f"{'Created' if created else 'Updated'} admin {request.email}"
+    return f"{'Created' if created else 'Updated'} platform admin {account.email}"
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(prog="app.cli")
     commands = parser.add_subparsers(dest="command", required=True)
-    admin = commands.add_parser("create-admin", help="create the first admin account")
+    admin = commands.add_parser("create-admin", help="create a platform admin account")
     admin.add_argument("email")
     args = parser.parse_args()
     

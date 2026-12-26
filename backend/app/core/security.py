@@ -1,159 +1,130 @@
 """
-Security utilities for authentication and authorization.
+Passwords, tokens and access checks.
 """
-from datetime import timedelta
-from typing import Optional, Union
-from jose import JWTError, jwt
-from fastapi import Depends, HTTPException, status
-from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-from sqlalchemy.ext.asyncio import AsyncSession
 import hashlib
 import secrets
 import uuid
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import Optional
 
 import bcrypt
+from fastapi import Depends, HTTPException, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from jose import JWTError, jwt
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.time import utcnow
 from app.db.session import get_db
-from app.models.user import User, UserStatus
+from app.models.estate import Estate, Membership, MemberRole
+from app.models.user import User
 
-security = HTTPBearer(auto_error=False)
+bearer = HTTPBearer(auto_error=False)
 
-
-def create_access_token(
-    subject: Union[str, int],
-    token_type: str = "user",
-    expires_delta: Optional[timedelta] = None
-) -> str:
-    """Create a JWT access token."""
-    if expires_delta:
-        expire = utcnow() + expires_delta
-    else:
-        expire = utcnow() + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
-    
-    to_encode = {
-        "sub": str(subject),
-        "type": token_type,
-        "exp": expire,
-        "iat": utcnow()
-    }
-    return jwt.encode(to_encode, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
+# No 0, O, 1, I or L, because people copy case codes by hand
+CASE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 
 
-def create_anonymous_token(user_id: Union[str, uuid.UUID]) -> str:
-    """Create a long-lived token for an anonymous user."""
-    expire = utcnow() + timedelta(days=settings.ANONYMOUS_TOKEN_EXPIRE_DAYS)
-    
-    to_encode = {
-        "sub": str(user_id),
-        "type": "anonymous",
-        "exp": expire,
-        "iat": utcnow()
-    }
-    return jwt.encode(to_encode, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
+def hash_password(password: str) -> str:
+    return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
 
 
-def verify_token(token: str) -> Optional[dict]:
-    """Verify and decode a JWT token."""
+def verify_password(password: str, hashed: str) -> bool:
     try:
-        payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
-        return payload
-    except JWTError:
-        return None
-
-
-def hash_device_fingerprint(fingerprint: str) -> str:
-    """Create a secure hash of a device fingerprint."""
-    return hashlib.sha256(f"{fingerprint}{settings.SECRET_KEY}".encode()).hexdigest()
-
-
-def verify_password(plain_password: str, hashed_password: str) -> bool:
-    """Verify a password against its hash."""
-    try:
-        return bcrypt.checkpw(plain_password.encode("utf-8"), hashed_password.encode("utf-8"))
+        return bcrypt.checkpw(password.encode("utf-8"), hashed.encode("utf-8"))
     except ValueError:
         return False
 
 
-def get_password_hash(password: str) -> str:
-    """Hash a password."""
-    return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+def create_access_token(user_id: uuid.UUID) -> str:
+    expire = utcnow() + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
+    return jwt.encode({"sub": str(user_id), "exp": expire}, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
 
 
-def generate_verification_code() -> str:
-    """Generate a 6-digit verification code."""
-    return "".join([str(secrets.randbelow(10)) for _ in range(6)])
+def new_link_code() -> str:
+    """An unguessable code for invitation and tip-off links."""
+    return secrets.token_urlsafe(18)
 
 
-class TokenData:
-    """Token data container."""
-    def __init__(self, subject: str, token_type: str, is_anonymous: bool = False):
-        self.subject = subject
-        self.token_type = token_type
-        self.is_anonymous = is_anonymous
+def new_case_code() -> str:
+    """A code the sender of a tip-off keeps, such as K7QP-2MXA-9RTE-4HWB (79 bits)."""
+    return "-".join("".join(secrets.choice(CASE_ALPHABET) for _ in range(4)) for _ in range(4))
 
 
-async def get_current_token(
-    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security)
-) -> Optional[TokenData]:
-    """Extract and validate the current token."""
-    if not credentials:
-        return None
-    
-    payload = verify_token(credentials.credentials)
-    if not payload:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired token",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-    
-    return TokenData(
-        subject=payload.get("sub"),
-        token_type=payload.get("type"),
-        is_anonymous=payload.get("type") == "anonymous"
-    )
+def hash_case_code(code: str) -> str:
+    normalized = "".join(c for c in code.upper() if c.isalnum())
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
 
 
-async def require_auth(
-    token_data: Optional[TokenData] = Depends(get_current_token),
+async def get_current_user(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer),
     db: AsyncSession = Depends(get_db)
-) -> TokenData:
-    """Require a token (anonymous or identified) belonging to an active account."""
-    if not token_data:
+) -> User:
+    """The signed-in user. Checked on every request, so deactivating someone is immediate."""
+    user = None
+    if credentials:
+        try:
+            payload = jwt.decode(credentials.credentials, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
+            user = await db.get(User, uuid.UUID(payload["sub"]))
+        except (JWTError, KeyError, ValueError):
+            pass
+    if not user or not user.is_active:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Authentication required",
+            detail="Please sign in",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    return user
+
+
+async def require_platform_admin(user: User = Depends(get_current_user)) -> User:
+    if not user.is_platform_admin:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Platform admin access required")
+    return user
+
+
+async def get_membership(
+    estate_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+) -> Membership:
+    """
+    The user's active membership of the estate in the URL.
     
-    # Checked on every request so that a ban takes effect before the token expires
-    try:
-        user = await db.get(User, uuid.UUID(token_data.subject))
-    except ValueError:
-        user = None
-    if not user:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Account not found",
-            headers={"WWW-Authenticate": "Bearer"},
+    Every estate route depends on this. Outsiders get the same answer whether or
+    not the estate exists.
+    """
+    membership = (await db.execute(
+        select(Membership).join(Membership.estate).where(
+            Membership.estate_id == estate_id,
+            Membership.user_id == user.id,
+            Membership.is_active,
+            Estate.is_active
         )
-    if user.status != UserStatus.ACTIVE:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Account is {user.status.value}"
-        )
-    return token_data
+    )).scalar_one_or_none()
+    if not membership:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Estate not found")
+    return membership
 
 
-async def require_identified_user(
-    token_data: TokenData = Depends(require_auth)
-) -> TokenData:
-    """Require an identified (non-anonymous) user."""
-    if token_data.is_anonymous:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Identified account required for this action"
-        )
-    return token_data
+@dataclass(frozen=True)
+class RequireRole:
+    """Dependency that only lets the given roles through."""
+    roles: tuple
+    
+    async def __call__(self, membership: Membership = Depends(get_membership)) -> Membership:
+        if membership.role not in self.roles:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Your role does not allow this")
+        return membership
+
+
+require_manager = RequireRole((MemberRole.MANAGER,))
+require_oversight = RequireRole((MemberRole.MANAGER, MemberRole.DIRECTOR))
+
+
+async def require_tip_off_handler(membership: Membership = Depends(get_membership)) -> Membership:
+    if not membership.handles_tip_offs:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only tip-off handlers can do this")
+    return membership

@@ -3,13 +3,11 @@ Media service for handling photo and video uploads.
 """
 from typing import Optional
 import uuid
-import io
 
 import boto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
 from fastapi.concurrency import run_in_threadpool
-from PIL import Image
 
 from app.core.config import settings
 from app.core.time import utcnow
@@ -82,16 +80,6 @@ class MediaService:
             ExpiresIn=expires_in
         )
     
-    async def put_file(self, key: str, content: bytes, content_type: str) -> None:
-        """Store a file under the given key."""
-        await run_in_threadpool(
-            self.s3_client.put_object,
-            Bucket=settings.S3_BUCKET_NAME,
-            Key=key,
-            Body=content,
-            ContentType=content_type
-        )
-    
     async def get_uploaded_size(self, key: str) -> Optional[int]:
         """Size in bytes of a stored file, or None if it was never uploaded."""
         try:
@@ -105,47 +93,6 @@ class MediaService:
                 return None
             raise
         return head["ContentLength"]
-    
-    async def generate_thumbnail(
-        self,
-        original_key: str,
-        media_id: uuid.UUID,
-        max_size: tuple[int, int] = (300, 300)
-    ) -> Optional[str]:
-        """Generate and upload a thumbnail for an image."""
-        try:
-            # Download original
-            response = self.s3_client.get_object(
-                Bucket=settings.S3_BUCKET_NAME,
-                Key=original_key
-            )
-            image_data = response['Body'].read()
-            
-            # Create thumbnail
-            image = Image.open(io.BytesIO(image_data))
-            image.thumbnail(max_size, Image.Resampling.LANCZOS)
-            
-            # Convert to JPEG
-            output = io.BytesIO()
-            if image.mode in ('RGBA', 'P'):
-                image = image.convert('RGB')
-            image.save(output, format='JPEG', quality=80)
-            output.seek(0)
-            
-            # Upload thumbnail
-            thumbnail_key = f"thumbnails/{media_id}.jpg"
-            self.s3_client.put_object(
-                Bucket=settings.S3_BUCKET_NAME,
-                Key=thumbnail_key,
-                Body=output.getvalue(),
-                ContentType='image/jpeg'
-            )
-            
-            return thumbnail_key
-            
-        except Exception as e:
-            print(f"Error generating thumbnail: {e}")
-            return None
     
     async def delete_media(self, key: str) -> bool:
         """Delete media from S3."""
